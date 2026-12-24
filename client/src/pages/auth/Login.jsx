@@ -1,15 +1,10 @@
 import React, { useState, useEffect } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { 
-  Building2, 
-  Mail, 
-  Lock, 
-  CheckCircle2,
-  AlertCircle
-} from 'lucide-react';
+import { Building2, Mail, Lock, CheckCircle2, AlertCircle } from 'lucide-react';
 import Button from '../../components/ui/Button';
 import Input from '../../components/ui/Input';
 import PasswordInput from '../../components/ui/PasswordInput';
+import ThemeToggle from '../../components/ui/ThemeToggle';
 import ForgotPasswordForm from '../../components/auth/ForgotPasswordForm';
 import LoginBrandPanel from '../../components/layout/LoginBrandPanel';
 import { useAuth } from '../../context/AuthContext';
@@ -25,12 +20,10 @@ export default function Login() {
     password: '',
   });
   const [resetting, setResetting] = useState(false);
-
   const [errors, setErrors] = useState({});
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitFeedback, setSubmitFeedback] = useState(null);
 
-  // If already authenticated, redirect to destination
   useEffect(() => {
     if (isAuthenticated) {
       const destination = landing === 'PORTAL' ? '/portal' : '/dashboard';
@@ -40,47 +33,29 @@ export default function Login() {
 
   const handleChange = (e) => {
     const { name, value: fieldValue } = e.target;
-
-    const nextData = {
-      ...formData,
-      [name]: fieldValue,
-    };
-
+    const nextData = { ...formData, [name]: fieldValue };
     setFormData(nextData);
 
-    // When the user starts correcting an invalid field,
-    // remove the error once the value becomes valid according to Zod
     if (errors[name]) {
       const fieldError = validateLoginField(name, fieldValue, nextData);
       if (!fieldError) {
-        setErrors((prev) => ({
-          ...prev,
-          [name]: '',
-        }));
+        setErrors((prev) => ({ ...prev, [name]: '' }));
       }
     }
 
-    if (submitFeedback) {
-      setSubmitFeedback(null);
-    }
+    if (submitFeedback) setSubmitFeedback(null);
   };
 
   const handleBlur = (e) => {
     const { name, value } = e.target;
     const fieldError = validateLoginField(name, value, formData);
-    setErrors((prev) => ({
-      ...prev,
-      [name]: fieldError,
-    }));
+    setErrors((prev) => ({ ...prev, [name]: fieldError }));
   };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-
-    // Prevent duplicate submissions
     if (isSubmitting) return;
 
-    // Validate entire form with Zod schema
     const { isValid, errors: validationErrors } = validateLoginForm({
       companySlug: formData.companySlug,
       email: formData.email,
@@ -89,7 +64,6 @@ export default function Login() {
 
     if (!isValid) {
       setErrors(validationErrors);
-      // Focus first error field for accessibility
       const firstErrorField = Object.keys(validationErrors)[0];
       const element = document.getElementById(
         firstErrorField === 'password' ? 'password' : `df-input-${firstErrorField}`
@@ -109,22 +83,13 @@ export default function Login() {
         password: formData.password,
       });
 
-      setSubmitFeedback({
-        type: 'success',
-        message: 'Sign in successful. Redirecting...',
-      });
-
-      // Dispatch to backend-dictated landing
       const destination = response.landing === 'PORTAL' ? '/portal' : '/dashboard';
-      setTimeout(() => {
-        navigate(destination, { replace: true });
-      }, 400);
+      navigate(destination, { replace: true });
     } catch (error) {
       const status = error.response ? error.response.status : null;
       const backendError = error.response?.data?.error;
 
       let message = 'Unable to sign in. Please try again.';
-
       if (status === null) {
         message = "Can't reach the server. Check your connection and try again.";
       } else if (status === 401) {
@@ -143,40 +108,42 @@ export default function Login() {
         message = backendError;
       }
 
-      setSubmitFeedback({
-        type: 'error',
-        message,
-      });
+      setSubmitFeedback({ type: 'error', message });
     } finally {
       setIsSubmitting(false);
     }
   };
 
   return (
-    <div className="df-login-container">
-      {/* LEFT PANEL: Enterprise Brand Panel */}
+    <div className="df-auth-layout">
       <LoginBrandPanel />
 
-      {/* RIGHT PANEL: Login Form */}
-      <main className="df-form-panel">
-        <div className="df-form-container">
-          <header className="df-form-header">
-            <h1 className="df-form-title">{resetting ? 'Reset your password' : 'Welcome back'}</h1>
-            <p className="df-form-subtitle">
-              {resetting ? "We'll email you a code to confirm it's you." : 'Sign in to continue to DealFlow360.'}
+      <main className="df-auth-form-panel">
+        <div className="df-auth-topbar">
+          <ThemeToggle />
+        </div>
+
+        <div className="df-auth-form-container">
+          <header className="df-auth-form-header">
+            <h1 className="df-auth-form-title">
+              {resetting ? 'Reset your password' : 'Welcome back'}
+            </h1>
+            <p className="df-auth-form-subtitle">
+              {resetting
+                ? "We'll email you a 6-digit code to verify your account."
+                : 'Sign in with your organization slug and work credentials.'}
             </p>
           </header>
 
-          {/* Feedback banner (shown during validation confirmation or error) */}
           {submitFeedback && (
-            <div 
+            <div
               className={`df-status-banner df-status-banner-${submitFeedback.type} animate-fade-in`}
-              role="status"
+              role={submitFeedback.type === 'error' ? 'alert' : 'status'}
             >
               {submitFeedback.type === 'success' ? (
-                <CheckCircle2 size={18} className="flex-shrink-0" aria-hidden="true" />
+                <CheckCircle2 size={17} className="df-shrink-0" aria-hidden="true" />
               ) : (
-                <AlertCircle size={18} className="flex-shrink-0" aria-hidden="true" />
+                <AlertCircle size={17} className="df-shrink-0" aria-hidden="true" />
               )}
               <span>{submitFeedback.message}</span>
             </div>
@@ -186,96 +153,100 @@ export default function Login() {
             <ForgotPasswordForm
               initialSlug={formData.companySlug}
               initialEmail={formData.email}
-              onCancel={() => setResetting(false)}
+              onCancel={() => {
+                setSubmitFeedback(null);
+                setResetting(false);
+              }}
               onDone={(account) => {
                 setFormData({ ...account, password: '' });
                 setErrors({});
                 setResetting(false);
-                setSubmitFeedback({ type: 'success', message: 'Password changed. Sign in with your new password.' });
+                setSubmitFeedback({
+                  type: 'success',
+                  message: 'Password updated. Sign in with your new password.',
+                });
               }}
             />
           ) : (
-          <form onSubmit={handleSubmit} className="df-login-form" noValidate>
-            {/* Company Field (Company Slug) */}
-            <Input
-              id="df-input-companySlug"
-              name="companySlug"
-              label="Company"
-              type="text"
-              placeholder="e.g. acme-corp"
-              value={formData.companySlug}
-              onChange={handleChange}
-              onBlur={handleBlur}
-              error={errors.companySlug}
-              helperText="Enter your organization's unique slug"
-              required
-              disabled={isSubmitting}
-              autoComplete="organization"
-              startIcon={<Building2 size={18} />}
-            />
+            <form onSubmit={handleSubmit} className="df-auth-form" noValidate>
+              <Input
+                id="df-input-companySlug"
+                name="companySlug"
+                label="Company"
+                type="text"
+                placeholder="e.g. bharat-precision"
+                value={formData.companySlug}
+                onChange={handleChange}
+                onBlur={handleBlur}
+                error={errors.companySlug}
+                helperText="Your organization's unique workspace slug"
+                required
+                disabled={isSubmitting}
+                autoComplete="organization"
+                startIcon={<Building2 size={17} />}
+              />
 
-            {/* Work Email Field */}
-            <Input
-              id="df-input-email"
-              name="email"
-              label="Work email"
-              type="email"
-              placeholder="name@company.com"
-              value={formData.email}
-              onChange={handleChange}
-              onBlur={handleBlur}
-              error={errors.email}
-              required
-              disabled={isSubmitting}
-              autoComplete="email"
-              startIcon={<Mail size={18} />}
-            />
+              <Input
+                id="df-input-email"
+                name="email"
+                label="Work email"
+                type="email"
+                placeholder="name@company.com"
+                value={formData.email}
+                onChange={handleChange}
+                onBlur={handleBlur}
+                error={errors.email}
+                required
+                disabled={isSubmitting}
+                autoComplete="email"
+                startIcon={<Mail size={17} />}
+              />
 
-            {/* Password Field with Visibility Toggle */}
-            <PasswordInput
-              id="password"
-              name="password"
-              label="Password"
-              placeholder="••••••••••••"
-              value={formData.password}
-              onChange={handleChange}
-              onBlur={handleBlur}
-              error={errors.password}
-              required
-              disabled={isSubmitting}
-              autoComplete="current-password"
-              startIcon={<Lock size={18} />}
-            />
+              <PasswordInput
+                id="password"
+                name="password"
+                label="Password"
+                placeholder="••••••••••••"
+                value={formData.password}
+                onChange={handleChange}
+                onBlur={handleBlur}
+                error={errors.password}
+                required
+                disabled={isSubmitting}
+                autoComplete="current-password"
+                startIcon={<Lock size={17} />}
+              />
 
-            <div className="df-form-options" style={{ justifyContent: 'flex-end' }}>
-              <button
-                type="button"
-                className="df-link-btn"
-                onClick={() => { setSubmitFeedback(null); setResetting(true); }}
+              <div className="df-form-options" style={{ justifyContent: 'flex-end' }}>
+                <button
+                  type="button"
+                  className="df-link-btn"
+                  onClick={() => {
+                    setSubmitFeedback(null);
+                    setResetting(true);
+                  }}
+                >
+                  Forgot password?
+                </button>
+              </div>
+
+              <Button
+                type="submit"
+                variant="primary"
+                size="lg"
+                fullWidth
+                loading={isSubmitting}
+                loadingText="Signing in…"
+                disabled={isSubmitting}
               >
-                Forgot password?
-              </button>
-            </div>
-
-            {/* Primary Submit Button with Loading State */}
-            <Button
-              type="submit"
-              variant="primary"
-              size="lg"
-              fullWidth
-              loading={isSubmitting}
-              loadingText="Signing in..."
-              disabled={isSubmitting}
-            >
-              Sign in
-            </Button>
-          </form>
+                Sign in
+              </Button>
+            </form>
           )}
 
-          {/* Footer link: Don't have an account? Create account */}
-          <footer className="df-form-footer">
+          <footer className="df-auth-form-footer">
             <span>Don't have an account?</span>
-            <Link to="/signup" className="df-signup-link">
+            <Link to="/signup" className="df-auth-switch-link">
               Create account
             </Link>
           </footer>

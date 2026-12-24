@@ -12,6 +12,7 @@ import axios from 'axios';
 // authStorage.js alone wasn't enough; this had to delegate to the same
 // single, now-tab-scoped source of truth instead of keeping its own copy.
 import { getToken as getStoredToken, clearAuth } from '../utils/authStorage';
+import { disconnectSocket } from './socket';
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || '/api';
 
@@ -42,6 +43,7 @@ api.interceptors.response.use(
       : err.response?.data?.error || err.response?.data?.message;
 
     if (err.response?.status === 401) {
+      disconnectSocket();
       clearAuth();
       // On these pages a 401 is the answer to what was just typed; stay and show it.
       if (!['/login', '/signup'].includes(window.location.pathname)) {

@@ -1,11 +1,20 @@
-import React, { createContext, useContext, useEffect, useState, useCallback } from 'react';
+import React, { createContext, useContext, useEffect, useState, useCallback, useMemo } from 'react';
 
 const ThemeContext = createContext(null);
 
+function readStoredTheme() {
+  try {
+    const stored = window.localStorage.getItem('df_theme');
+    if (stored === 'light' || stored === 'dark') return stored;
+  } catch {
+    // Storage can throw SecurityError in strict privacy modes or sandboxed iframes.
+  }
+  return null;
+}
+
 function getInitialTheme() {
-  const stored = localStorage.getItem('df_theme');
-  if (stored === 'light' || stored === 'dark') return stored;
-  // Fall back to the OS preference on first visit.
+  const stored = readStoredTheme();
+  if (stored) return stored;
   return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
 }
 
@@ -14,18 +23,20 @@ export function ThemeProvider({ children }) {
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
-    localStorage.setItem('df_theme', theme);
+    try {
+      window.localStorage.setItem('df_theme', theme);
+    } catch {
+      // Ignore write failures when storage is unavailable.
+    }
   }, [theme]);
 
   const toggleTheme = useCallback(() => {
     setTheme((t) => (t === 'dark' ? 'light' : 'dark'));
   }, []);
 
-  return (
-    <ThemeContext.Provider value={{ theme, toggleTheme, setTheme }}>
-      {children}
-    </ThemeContext.Provider>
-  );
+  const value = useMemo(() => ({ theme, toggleTheme, setTheme }), [theme, toggleTheme]);
+
+  return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;
 }
 
 export function useTheme() {

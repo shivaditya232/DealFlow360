@@ -1,13 +1,6 @@
-import React, { useState } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { 
-  User, 
-  Building2, 
-  Mail, 
-  Lock, 
-  CheckCircle2, 
-  AlertCircle 
-} from 'lucide-react';
+import { User, Building2, Mail, Lock, CheckCircle2, AlertCircle } from 'lucide-react';
 import Button from '../ui/Button';
 import Input from '../ui/Input';
 import PasswordInput from '../ui/PasswordInput';
@@ -17,11 +10,10 @@ import EmailOtpVerifier from './EmailOtpVerifier';
 import { useAuth } from '../../context/AuthContext';
 import { validateSignupForm, validateSignupField } from '../../validators/auth.validator';
 
-const SIMPLE_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-
 export default function SignupForm({ onSubmitSuccess }) {
   const navigate = useNavigate();
   const { signup } = useAuth();
+  const redirectTimerRef = useRef(null);
 
   const [formData, setFormData] = useState({
     fullName: '',
@@ -37,123 +29,92 @@ export default function SignupForm({ onSubmitSuccess }) {
   const [errors, setErrors] = useState({});
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitFeedback, setSubmitFeedback] = useState(null);
-  // Backend independently enforces this in auth.service.js signup() — this
-  // is just so the UI can gate the submit button and give immediate feedback.
-  const [otpStatus, setOtpStatus] = useState('idle'); // 'idle' | 'sent' | 'verified'
-
-  // Set once the account exists but still needs the company Admin's approval.
+  const [otpStatus, setOtpStatus] = useState('idle');
   const [pendingMessage, setPendingMessage] = useState(null);
 
-  const emailIsValid = SIMPLE_EMAIL_RE.test(formData.email.trim());
+  useEffect(() => {
+    return () => {
+      if (redirectTimerRef.current) clearTimeout(redirectTimerRef.current);
+    };
+  }, []);
+
+  // Reuse the same Zod email check instead of a diverging regex.
+  const emailIsValid =
+    formData.email.trim().length > 0 &&
+    !validateSignupField('email', formData.email.trim(), formData);
 
   const handleChange = (e) => {
     const { name, value } = e.target;
-
-    const updatedData = {
-      ...formData,
-      [name]: value,
-    };
-
+    const updatedData = { ...formData, [name]: value };
     setFormData(updatedData);
 
-    // Auto-clear field error if user corrects it to valid according to Zod
     if (errors[name]) {
       const fieldError = validateSignupField(name, value, updatedData);
       if (!fieldError) {
-        setErrors((prev) => ({
-          ...prev,
-          [name]: '',
-        }));
+        setErrors((prev) => ({ ...prev, [name]: '' }));
       }
     }
 
-    // If changing password, also revalidate confirmPassword if it had an error
     if (name === 'password' && errors.confirmPassword && formData.confirmPassword) {
       if (formData.confirmPassword === value) {
-        setErrors((prev) => ({
-          ...prev,
-          confirmPassword: '',
-        }));
+        setErrors((prev) => ({ ...prev, confirmPassword: '' }));
       }
     }
 
-    if (submitFeedback) {
-      setSubmitFeedback(null);
-    }
+    if (submitFeedback) setSubmitFeedback(null);
   };
 
   const handleBlur = (e) => {
     const { name, value } = e.target;
     const fieldError = validateSignupField(name, value, formData);
-    setErrors((prev) => ({
-      ...prev,
-      [name]: fieldError,
-    }));
+    setErrors((prev) => ({ ...prev, [name]: fieldError }));
   };
 
   const handleRoleSelect = ({ key, accountType, role }) => {
-    const updatedData = {
-      ...formData,
-      roleKey: key,
-      accountType,
-      role,
-    };
-
+    const updatedData = { ...formData, roleKey: key, accountType, role };
     setFormData(updatedData);
 
     if (errors.roleKey) {
       const roleError = validateSignupField('roleKey', key, updatedData);
       if (!roleError) {
-        setErrors((prev) => ({
-          ...prev,
-          roleKey: '',
-        }));
+        setErrors((prev) => ({ ...prev, roleKey: '' }));
       }
     }
-
-    if (submitFeedback) {
-      setSubmitFeedback(null);
-    }
+    if (submitFeedback) setSubmitFeedback(null);
   };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-
     if (isSubmitting) return;
 
-    // Validate entire form with Zod schema
     const { isValid, errors: validationErrors } = validateSignupForm(formData);
 
     if (!isValid) {
       setErrors(validationErrors);
-
-      // Focus first invalid field for accessibility
       const firstKey = Object.keys(validationErrors)[0];
-      const targetElementId = 
-        firstKey === 'password' ? 'password' :
-        firstKey === 'confirmPassword' ? 'confirmPassword' :
-        firstKey === 'roleKey' ? 'role-selector-label' :
-        `df-input-${firstKey}`;
+      const targetElementId =
+        firstKey === 'password'
+          ? 'password'
+          : firstKey === 'confirmPassword'
+          ? 'confirmPassword'
+          : firstKey === 'roleKey'
+          ? 'role-option-SALES_REP'
+          : `df-input-${firstKey}`;
 
       const el = document.getElementById(targetElementId);
       if (el) {
-        if (typeof el.focus === 'function') el.focus();
+        el.focus();
         el.scrollIntoView({ behavior: 'smooth', block: 'center' });
       }
       return;
     }
 
-    // Email must be OTP-verified before we even attempt to create the
-    // account — mirrors the check auth.service.js makes server-side.
     if (otpStatus !== 'verified') {
       setSubmitFeedback({
         type: 'error',
-        message: 'Please verify your email address with the code we send you before creating your account.',
+        message: 'Verify your email with the 6-digit code before creating your account.',
       });
-      const el = document.getElementById('df-input-email');
-      if (el) {
-        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      }
+      document.getElementById('df-input-email')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
       return;
     }
 
@@ -161,8 +122,6 @@ export default function SignupForm({ onSubmitSuccess }) {
     setIsSubmitting(true);
     setSubmitFeedback(null);
 
-    // Prepare payload aligned with backend Prisma / Zod contract
-    // IMPORTANT: Never trim or mutate the user's password!
     const payload = {
       name: formData.fullName.trim(),
       companySlug: formData.companySlug.trim().toLowerCase(),
@@ -183,34 +142,33 @@ export default function SignupForm({ onSubmitSuccess }) {
       const destination = response.landing === 'PORTAL' ? '/portal' : '/dashboard';
       const destinationName = response.landing === 'PORTAL' ? 'Customer Portal' : 'Dashboard';
       const companyCreatedNote = response.company?.isNewCompany
-        ? ` You created the "${response.company.name}" workspace and are its Admin.`
+        ? ` You created the "${response.company.name}" workspace as Admin.`
         : '';
 
       setSubmitFeedback({
         type: 'success',
-        message: `Account created successfully.${companyCreatedNote} Redirecting to ${destinationName}...`,
+        message: `Account created.${companyCreatedNote} Redirecting to ${destinationName}…`,
       });
 
-      if (onSubmitSuccess) {
-        onSubmitSuccess(response);
-      }
+      if (onSubmitSuccess) onSubmitSuccess(response);
 
-      setTimeout(() => {
+      redirectTimerRef.current = setTimeout(() => {
         navigate(destination, { replace: true });
-      }, 500);
+      }, 350);
     } catch (err) {
       const status = err.response ? err.response.status : null;
       const backendError = err.response?.data?.error;
       const validationDetails = err.response?.data?.details;
 
-      let message = 'Registration request could not be completed. Please try again.';
-      if (status === null) message = "Can't reach the server. Check your connection and try again.";
-
-      if (status === 409) {
-        message = backendError || 'A company with this identifier already exists. Please choose a different company identifier.';
-        if (backendError && (backendError.toLowerCase().includes('company') || backendError.toLowerCase().includes('workspace') || backendError.toLowerCase().includes('slug'))) {
+      let message = 'Registration could not be completed. Please try again.';
+      if (status === null) {
+        message = "Can't reach the server. Check your connection and try again.";
+      } else if (status === 409) {
+        message = backendError || 'A company or account with these details already exists.';
+        const lower = (backendError || '').toLowerCase();
+        if (lower.includes('company') || lower.includes('workspace') || lower.includes('slug')) {
           setErrors((prev) => ({ ...prev, companySlug: backendError }));
-        } else if (backendError && backendError.toLowerCase().includes('email')) {
+        } else if (lower.includes('email')) {
           setErrors((prev) => ({ ...prev, email: backendError }));
         }
       } else if (status === 404) {
@@ -232,10 +190,7 @@ export default function SignupForm({ onSubmitSuccess }) {
         message = backendError;
       }
 
-      setSubmitFeedback({
-        type: 'error',
-        message,
-      });
+      setSubmitFeedback({ type: 'error', message });
     } finally {
       setIsSubmitting(false);
     }
@@ -243,49 +198,51 @@ export default function SignupForm({ onSubmitSuccess }) {
 
   if (pendingMessage) {
     return (
-      <div className="df-form-container df-signup-form-container">
-        <header className="df-form-header df-signup-form-header">
-          <h1 className="df-form-title df-signup-form-title">Waiting for approval</h1>
+      <div className="df-auth-form-container">
+        <header className="df-auth-form-header">
+          <h1 className="df-auth-form-title">Waiting for approval</h1>
+          <p className="df-auth-form-subtitle">Your request has been sent to the workspace Admin.</p>
         </header>
         <div className="df-status-banner df-status-banner-success" role="status">
-          <CheckCircle2 size={18} className="flex-shrink-0" aria-hidden="true" />
+          <CheckCircle2 size={17} className="df-shrink-0" aria-hidden="true" />
           <span>{pendingMessage}</span>
         </div>
-        <footer className="df-form-footer">
-          <Link to="/login" className="df-signup-link">Back to sign in</Link>
+        <footer className="df-auth-form-footer">
+          <Link to="/login" className="df-auth-switch-link">
+            Back to sign in
+          </Link>
         </footer>
       </div>
     );
   }
 
   return (
-    <div className="df-form-container df-signup-form-container">
-      <header className="df-form-header df-signup-form-header">
-        <h1 className="df-form-title df-signup-form-title">Create your account</h1>
-        <p className="df-form-subtitle df-signup-form-subtitle">Set up your DealFlow360 workspace access.</p>
+    <div className="df-auth-form-container">
+      <header className="df-auth-form-header">
+        <h1 className="df-auth-form-title">Create your account</h1>
+        <p className="df-auth-form-subtitle">Set up your DealFlow360 workspace access.</p>
       </header>
 
       {submitFeedback && (
-        <div 
+        <div
           className={`df-status-banner df-status-banner-${submitFeedback.type} animate-fade-in`}
-          role="status"
+          role={submitFeedback.type === 'error' ? 'alert' : 'status'}
         >
           {submitFeedback.type === 'success' ? (
-            <CheckCircle2 size={18} className="flex-shrink-0" aria-hidden="true" />
+            <CheckCircle2 size={17} className="df-shrink-0" aria-hidden="true" />
           ) : (
-            <AlertCircle size={18} className="flex-shrink-0" aria-hidden="true" />
+            <AlertCircle size={17} className="df-shrink-0" aria-hidden="true" />
           )}
           <span>{submitFeedback.message}</span>
         </div>
       )}
 
-      <form onSubmit={handleSubmit} className="df-signup-form" noValidate>
-        {/* Full Name */}
+      <form onSubmit={handleSubmit} className="df-auth-form" noValidate>
         <Input
           id="df-input-fullName"
           name="fullName"
           label="Full name"
-          placeholder="e.g. Navikesh"
+          placeholder="e.g. Priya Sharma"
           value={formData.fullName}
           onChange={handleChange}
           onBlur={handleBlur}
@@ -293,16 +250,15 @@ export default function SignupForm({ onSubmitSuccess }) {
           required
           disabled={isSubmitting}
           autoComplete="name"
-          startIcon={<User size={18} />}
+          startIcon={<User size={17} />}
         />
 
-        {/* Company */}
         <Input
           id="df-input-companySlug"
           name="companySlug"
           label="Company"
-          placeholder="e.g. my-new-company"
-          helperText="Enter your team's existing workspace ID to ask to join it (its Admin approves you), or a new one to create your company (you'll become its Admin)."
+          placeholder="e.g. bharat-precision"
+          helperText="Enter an existing workspace slug to request access, or a new one to create your company as Admin."
           value={formData.companySlug}
           onChange={handleChange}
           onBlur={handleBlur}
@@ -310,10 +266,9 @@ export default function SignupForm({ onSubmitSuccess }) {
           required
           disabled={isSubmitting}
           autoComplete="organization"
-          startIcon={<Building2 size={18} />}
+          startIcon={<Building2 size={17} />}
         />
 
-        {/* Work Email */}
         <Input
           id="df-input-email"
           name="email"
@@ -327,10 +282,9 @@ export default function SignupForm({ onSubmitSuccess }) {
           required
           disabled={isSubmitting}
           autoComplete="email"
-          startIcon={<Mail size={18} />}
+          startIcon={<Mail size={17} />}
         />
 
-        {/* Email OTP verification — required before the account can be created */}
         <EmailOtpVerifier
           email={formData.email.trim()}
           emailValid={emailIsValid}
@@ -339,7 +293,6 @@ export default function SignupForm({ onSubmitSuccess }) {
           disabled={isSubmitting}
         />
 
-        {/* Password with eye toggle & Strength Indicator */}
         <div className="df-password-field-group">
           <PasswordInput
             id="password"
@@ -353,13 +306,11 @@ export default function SignupForm({ onSubmitSuccess }) {
             required
             disabled={isSubmitting}
             autoComplete="new-password"
-            startIcon={<Lock size={18} />}
+            startIcon={<Lock size={17} />}
           />
-          {/* Password strength meter and requirements */}
           <PasswordStrength password={formData.password} />
         </div>
 
-        {/* Confirm Password with eye toggle */}
         <PasswordInput
           id="confirmPassword"
           name="confirmPassword"
@@ -372,10 +323,9 @@ export default function SignupForm({ onSubmitSuccess }) {
           required
           disabled={isSubmitting}
           autoComplete="new-password"
-          startIcon={<Lock size={18} />}
+          startIcon={<Lock size={17} />}
         />
 
-        {/* Role & Account Type Selector */}
         <AccountTypeSelector
           value={formData.roleKey}
           onChange={handleRoleSelect}
@@ -383,25 +333,22 @@ export default function SignupForm({ onSubmitSuccess }) {
           disabled={isSubmitting}
         />
 
-        {/* Submit Button */}
         <Button
           type="submit"
           variant="primary"
           size="lg"
           fullWidth
           loading={isSubmitting}
-          loadingText="Creating account..."
+          loadingText="Creating account…"
           disabled={isSubmitting}
-          className="df-signup-submit-btn"
         >
           Create account
         </Button>
       </form>
 
-      {/* Footer: Already have an account? Sign in */}
-      <footer className="df-form-footer">
+      <footer className="df-auth-form-footer">
         <span>Already have an account?</span>
-        <Link to="/login" className="df-signup-link">
+        <Link to="/login" className="df-auth-switch-link">
           Sign in
         </Link>
       </footer>

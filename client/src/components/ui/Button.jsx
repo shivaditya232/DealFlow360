@@ -2,8 +2,8 @@ import React from 'react';
 
 /**
  * Enterprise Button Component
- * 
- * Supports primary, secondary, outline, ghost variants with clean loading and focus states.
+ * Supports primary (solid ink), secondary, outline, ghost, and danger variants
+ * with accessible loading feedback and icon alignment.
  */
 export default function Button({
   children,
@@ -19,20 +19,18 @@ export default function Button({
   className = '',
   ...props
 }) {
-  const baseClass = 'df-btn';
-  const variantClass = `df-btn-${variant}`;
-  const sizeClass = `df-btn-${size}`;
-  const fullWidthClass = fullWidth ? 'df-btn-full' : '';
-
   const classes = [
-    baseClass,
-    variantClass,
-    sizeClass,
-    fullWidthClass,
-    className
-  ].filter(Boolean).join(' ');
+    'df-btn',
+    `df-btn-${variant}`,
+    `df-btn-${size}`,
+    fullWidth ? 'df-btn-full' : '',
+    className,
+  ]
+    .filter(Boolean)
+    .join(' ');
 
   const isDisabled = disabled || loading;
+  const hasChildren = children !== undefined && children !== null && children !== '';
 
   return (
     <button
@@ -45,7 +43,7 @@ export default function Button({
       {loading ? (
         <>
           <span className="df-btn-spinner" aria-hidden="true" />
-          <span>{loadingText || children}</span>
+          {(loadingText || hasChildren) && <span>{loadingText || children}</span>}
         </>
       ) : (
         <>
@@ -54,7 +52,7 @@ export default function Button({
               {icon}
             </span>
           )}
-          <span>{children}</span>
+          {hasChildren && <span>{children}</span>}
           {icon && iconPosition === 'end' && (
             <span className="df-btn-icon df-btn-icon-end" aria-hidden="true">
               {icon}

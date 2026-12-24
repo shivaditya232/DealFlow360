@@ -1,12 +1,6 @@
 import React from 'react';
-import { AlertTriangle, RefreshCw } from 'lucide-react';
+import { AlertTriangle, RefreshCw, Home } from 'lucide-react';
 
-// Last line of defense: if a render throws anywhere below this (e.g. a
-// response shape we didn't expect while offline/degraded), show a
-// recoverable screen instead of a blank white page. Network failures
-// themselves shouldn't ever reach here — pages already guard against
-// null data while a fetch is pending/failed — this is the backstop for
-// whatever we didn't think of.
 export default class ErrorBoundary extends React.Component {
   constructor(props) {
     super(props);
@@ -27,17 +21,29 @@ export default class ErrorBoundary extends React.Component {
     window.location.reload();
   };
 
+  handleGoHome = () => {
+    this.setState({ hasError: false });
+    window.location.href = '/';
+  };
+
   render() {
     if (!this.state.hasError) return this.props.children;
 
     return (
-      <div className="df-crash-screen">
-        <div className="df-crash-icon"><AlertTriangle size={28} /></div>
+      <div className="df-crash-screen" role="alert">
+        <div className="df-crash-icon" aria-hidden="true">
+          <AlertTriangle size={26} />
+        </div>
         <h1>Something went wrong</h1>
-        <p>The page hit an unexpected error. Your data is safe — reloading usually fixes this.</p>
-        <button type="button" className="df-btn df-btn-primary df-btn-sm" onClick={this.handleReload}>
-          <RefreshCw size={14} /> Reload
-        </button>
+        <p>The page hit an unexpected error. Your data is safe — try reloading or returning home.</p>
+        <div className="df-row-gap-8">
+          <button type="button" className="df-btn df-btn-primary df-btn-sm" onClick={this.handleReload}>
+            <RefreshCw size={14} aria-hidden="true" /> Reload
+          </button>
+          <button type="button" className="df-btn df-btn-outline df-btn-sm" onClick={this.handleGoHome}>
+            <Home size={14} aria-hidden="true" /> Go Home
+          </button>
+        </div>
       </div>
     );
   }

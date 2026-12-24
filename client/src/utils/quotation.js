@@ -16,10 +16,15 @@ export const statusLabel = (status) => STATUS_META[status]?.label ?? status;
 export const statusVariant = (status) => STATUS_META[status]?.variant ?? 'neutral';
 
 export const formatMoney = (n) =>
-  `$${Number(n ?? 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  new Intl.NumberFormat('en-IN', {
+    style: 'currency',
+    currency: 'INR',
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }).format(Number.isFinite(Number(n)) ? Number(n) : 0);
 
 export const formatDate = (iso) =>
-  iso ? new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : null;
+  iso ? new Date(iso).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : null;
 
 // Recurring prices are monthly; the server bills this many months per cycle.
 const MONTHS_PER_CYCLE = { WEEKLY: 12 / 52, MONTHLY: 1, QUARTERLY: 3, YEARLY: 12 };

@@ -1,22 +1,28 @@
-import React from 'react';
+import React, { useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
 import SignupBrandPanel from '../../components/layout/SignupBrandPanel';
 import SignupForm from '../../components/auth/SignupForm';
+import ThemeToggle from '../../components/ui/ThemeToggle';
+import { useAuth } from '../../context/AuthContext';
 
-/**
- * DealFlow360 Enterprise Signup Page
- * 
- * Split-screen layout:
- * - Left: Dark navy brand panel with 5-stage Quote-to-Cash workflow
- * - Right: Clean enterprise signup form with role selection & password validation
- */
 export default function Signup() {
+  const navigate = useNavigate();
+  const { isAuthenticated, landing } = useAuth();
+
+  useEffect(() => {
+    if (isAuthenticated) {
+      navigate(landing === 'PORTAL' ? '/portal' : '/dashboard', { replace: true });
+    }
+  }, [isAuthenticated, landing, navigate]);
+
   return (
-    <div className="df-login-container df-signup-page-container">
-      {/* LEFT PANEL: Enterprise Brand Panel */}
+    <div className="df-auth-layout">
       <SignupBrandPanel />
 
-      {/* RIGHT PANEL: Enterprise Signup Form */}
-      <main className="df-form-panel df-signup-form-panel">
+      <main className="df-auth-form-panel df-auth-form-panel-top">
+        <div className="df-auth-topbar">
+          <ThemeToggle />
+        </div>
         <SignupForm />
       </main>
     </div>

@@ -7,15 +7,8 @@ const RESEND_COOLDOWN_SECONDS = 60;
 
 /**
  * Pre-signup email verification widget.
- *
- * Sits under the email field on the signup form. The account isn't created
- * until this reports back verified — see SignupForm's handleSubmit, and
- * server/src/services/auth.service.js signup() which independently enforces
- * the same thing (never trust the client alone for this).
- *
- * `email` / `emailValid` come from the parent form. `status` is lifted up via
- * onStatusChange so the parent can gate its submit button:
- *   'idle' | 'sent' | 'verified'
+ * Resets verification state AND cooldown whenever the user edits the email
+ * to a different address so they are never deadlocked after fixing a typo.
  */
 export default function EmailOtpVerifier({ email, emailValid, status, onStatusChange, disabled }) {
   const [code, setCode] = useState('');
@@ -25,15 +18,20 @@ export default function EmailOtpVerifier({ email, emailValid, status, onStatusCh
   const [info, setInfo] = useState('');
   const [cooldown, setCooldown] = useState(0);
   const lastSentFor = useRef(null);
+  const currentEmailRef = useRef(email);
 
-  // If the email changes after we sent/verified a code for a DIFFERENT
-  // address, the old verification no longer applies to what's in the field.
   useEffect(() => {
-    if (lastSentFor.current && lastSentFor.current !== email && status !== 'idle') {
-      onStatusChange('idle');
+    currentEmailRef.current = email;
+  }, [email]);
+
+  useEffect(() => {
+    if (lastSentFor.current && lastSentFor.current !== email) {
+      if (status !== 'idle') onStatusChange('idle');
       setCode('');
       setInfo('');
       setError('');
+      setCooldown(0);
+      lastSentFor.current = null;
     }
   }, [email, status, onStatusChange]);
 
@@ -45,21 +43,25 @@ export default function EmailOtpVerifier({ email, emailValid, status, onStatusCh
 
   const handleSend = async () => {
     if (!emailValid || sending || cooldown > 0) return;
+    const requestedEmail = email;
     setSending(true);
     setError('');
     setInfo('');
     try {
-      const result = await otpService.request(email);
-      lastSentFor.current = email;
+      const result = await otpService.request(requestedEmail);
+      // Ignore if the user already changed the email field while request was in flight.
+      if (currentEmailRef.current !== requestedEmail) return;
+      lastSentFor.current = requestedEmail;
       onStatusChange('sent');
       setInfo(
         result?.emailSent === false
-          ? 'Email delivery isn\'t working right now (SMTP not configured) — the code was printed to the server console instead. Check there.'
-          : `Code sent to ${email}. It expires in 2 minutes.`
+          ? 'SMTP is not configured on this server — check the server console for the 6-digit code.'
+          : `Code sent to ${requestedEmail}. Expires in 2 minutes.`
       );
       setCooldown(RESEND_COOLDOWN_SECONDS);
     } catch (err) {
-      const backendError = err.response?.data?.error;
+      if (currentEmailRef.current !== requestedEmail) return;
+      const backendError = err.response?.data?.error || err.friendlyMessage;
       setError(backendError || 'Could not send a verification code. Please try again.');
     } finally {
       setSending(false);
@@ -76,7 +78,7 @@ export default function EmailOtpVerifier({ email, emailValid, status, onStatusCh
       onStatusChange('verified');
       setInfo('Email verified.');
     } catch (err) {
-      const backendError = err.response?.data?.error;
+      const backendError = err.response?.data?.error || err.friendlyMessage;
       setError(backendError || 'Incorrect or expired code.');
     } finally {
       setVerifying(false);
@@ -86,7 +88,7 @@ export default function EmailOtpVerifier({ email, emailValid, status, onStatusCh
   if (status === 'verified') {
     return (
       <div className="df-otp-verified-badge" role="status">
-        <ShieldCheck size={15} />
+        <ShieldCheck size={15} aria-hidden="true" />
         <span>Email verified</span>
       </div>
     );
@@ -100,12 +102,12 @@ export default function EmailOtpVerifier({ email, emailValid, status, onStatusCh
           variant="outline"
           size="sm"
           icon={<MailCheck size={14} />}
-          disabled={disabled || !emailValid || sending}
+          disabled={disabled || !emailValid || sending || cooldown > 0}
           loading={sending}
           loadingText="Sending code…"
           onClick={handleSend}
         >
-          Send verification code
+          {cooldown > 0 ? `Send code in ${cooldown}s` : 'Send verification code'}
         </Button>
       )}
 
@@ -121,7 +123,7 @@ export default function EmailOtpVerifier({ email, emailValid, status, onStatusCh
             value={code}
             onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
             disabled={disabled || verifying}
-            className="df-input df-otp-code-input"
+            className="df-input df-otp-code-input df-mono"
             aria-label="Enter the 6-digit code sent to your email"
           />
           <Button
@@ -147,16 +149,18 @@ export default function EmailOtpVerifier({ email, emailValid, status, onStatusCh
         </div>
       )}
 
-      <div className="df-input-feedback-slot">
-        {error ? (
-          <div className="df-error-text" role="alert">
-            <AlertCircle size={14} aria-hidden="true" />
-            <span>{error}</span>
-          </div>
-        ) : info ? (
-          <div className="df-helper-text">{info}</div>
-        ) : null}
-      </div>
+      {(error || info) && (
+        <div className="df-input-feedback-slot">
+          {error ? (
+            <div className="df-error-text" role="alert">
+              <AlertCircle size={14} aria-hidden="true" />
+              <span>{error}</span>
+            </div>
+          ) : (
+            <div className="df-helper-text">{info}</div>
+          )}
+        </div>
+      )}
     </div>
   );
 }

@@ -4,8 +4,7 @@ import { useAuth } from '../context/AuthContext';
 
 /**
  * Protected Route Guard (Frontend UX Protection)
- * 
- * Note: Real security boundary is enforced on the backend via authenticate middleware.
+ * Real security boundary is enforced on the backend via authenticate middleware.
  */
 export default function ProtectedRoute({ children }) {
   const { isAuthenticated, isLoading } = useAuth();
@@ -13,8 +12,9 @@ export default function ProtectedRoute({ children }) {
 
   if (isLoading) {
     return (
-      <div style={{ display: 'flex', height: '100vh', alignItems: 'center', justifyContent: 'center', backgroundColor: '#070a13', color: '#94a3b8' }}>
-        <span>Authenticating...</span>
+      <div className="df-auth-loading" role="status" aria-live="polite">
+        <span className="df-btn-spinner" aria-hidden="true" />
+        <span>Verifying session…</span>
       </div>
     );
   }

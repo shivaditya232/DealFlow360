@@ -1,10 +1,10 @@
-import React from 'react';
+import React, { useId } from 'react';
 import { AlertCircle } from 'lucide-react';
 
 /**
- * Enterprise Form Input Component
- * 
- * Accessible, robust text/email/number input with inline labels, error messages, and icon support.
+ * Accessible Form Input Component
+ * Automatically generates a stable id when none is provided so <label htmlFor>
+ * and aria-describedby always connect reliably.
  */
 export default function Input({
   id,
@@ -25,19 +25,21 @@ export default function Input({
   className = '',
   ...props
 }) {
-  const inputId = id || (name ? `df-input-${name}` : undefined);
-  const errorId = error && inputId ? `${inputId}-error` : undefined;
-  const helperId = helperText && inputId ? `${inputId}-helper` : undefined;
-
-  const describedBy = [errorId, helperId].filter(Boolean).join(' ') || undefined;
+  const generatedId = useId();
+  const inputId = id || (name ? `df-input-${name}` : `df-input-${generatedId}`);
+  const errorId = error ? `${inputId}-error` : undefined;
+  const helperId = !error && helperText ? `${inputId}-helper` : undefined;
+  const describedBy = errorId || helperId;
 
   const inputClasses = [
     'df-input',
     error ? 'df-input-error' : '',
     startIcon ? 'df-input-has-start-icon' : '',
     endAction ? 'df-input-has-end-action' : '',
-    className
-  ].filter(Boolean).join(' ');
+    className,
+  ]
+    .filter(Boolean)
+    .join(' ');
 
   return (
     <div className="df-form-group">
@@ -45,7 +47,11 @@ export default function Input({
         <label htmlFor={inputId} className="df-label">
           <span>
             {label}
-            {required && <span className="df-label-required" aria-hidden="true">*</span>}
+            {required && (
+              <span className="df-label-required" aria-hidden="true">
+                *
+              </span>
+            )}
           </span>
         </label>
       )}
@@ -74,25 +80,23 @@ export default function Input({
           {...props}
         />
 
-        {endAction && (
-          <div className="df-input-end-action">
-            {endAction}
-          </div>
-        )}
+        {endAction && <div className="df-input-end-action">{endAction}</div>}
       </div>
 
-      <div className="df-input-feedback-slot">
-        {error ? (
-          <div id={errorId} className="df-error-text" role="alert">
-            <AlertCircle size={14} aria-hidden="true" />
-            <span>{error}</span>
-          </div>
-        ) : helperText ? (
-          <div id={helperId} className="df-helper-text">
-            {helperText}
-          </div>
-        ) : null}
-      </div>
+      {(error || helperText) && (
+        <div className="df-input-feedback-slot">
+          {error ? (
+            <div id={errorId} className="df-error-text" role="alert">
+              <AlertCircle size={14} aria-hidden="true" />
+              <span>{error}</span>
+            </div>
+          ) : (
+            <div id={helperId} className="df-helper-text">
+              {helperText}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }

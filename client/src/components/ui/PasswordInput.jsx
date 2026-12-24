@@ -1,12 +1,12 @@
-import React, { useState } from 'react';
+import React, { useState, useId } from 'react';
 import { Eye, EyeOff } from 'lucide-react';
 import Input from './Input';
 
 /**
- * Enterprise Password Input with Accessible Visibility Toggle
+ * Accessible Password Input with Visibility Toggle
  */
 export default function PasswordInput({
-  id = 'password',
+  id,
   name = 'password',
   label = 'Password',
   value,
@@ -21,9 +21,11 @@ export default function PasswordInput({
   className = '',
   ...props
 }) {
+  const generatedId = useId();
   const [showPassword, setShowPassword] = useState(false);
 
   const toggleVisibility = () => {
+    if (disabled) return;
     setShowPassword((prev) => !prev);
   };
 
@@ -31,23 +33,23 @@ export default function PasswordInput({
     <button
       type="button"
       onClick={toggleVisibility}
+      disabled={disabled}
       className="df-input-action-btn"
       aria-label={showPassword ? 'Hide password' : 'Show password'}
       aria-pressed={showPassword}
-      tabIndex={0}
       title={showPassword ? 'Hide password' : 'Show password'}
     >
       {showPassword ? (
-        <EyeOff size={18} aria-hidden="true" />
+        <EyeOff size={17} aria-hidden="true" />
       ) : (
-        <Eye size={18} aria-hidden="true" />
+        <Eye size={17} aria-hidden="true" />
       )}
     </button>
   );
 
   return (
     <Input
-      id={id}
+      id={id || `df-password-${generatedId}`}
       name={name}
       label={label}
       type={showPassword ? 'text' : 'password'}

@@ -1,7 +1,7 @@
-import React from 'react';
+import React, { useId } from 'react';
 
 /**
- * Enterprise Checkbox Component
+ * Accessible Checkbox Component
  */
 export default function Checkbox({
   id,
@@ -13,10 +13,11 @@ export default function Checkbox({
   className = '',
   ...props
 }) {
-  const checkboxId = id || (name ? `df-checkbox-${name}` : undefined);
+  const generatedId = useId();
+  const checkboxId = id || (name ? `df-checkbox-${name}` : `df-checkbox-${generatedId}`);
 
   return (
-    <label htmlFor={checkboxId} className={`df-checkbox-label ${className}`}>
+    <label htmlFor={checkboxId} className={`df-checkbox-label ${className}`.trim()}>
       <input
         id={checkboxId}
         name={name}
