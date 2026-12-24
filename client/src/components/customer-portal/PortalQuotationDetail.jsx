@@ -4,6 +4,7 @@ import { ArrowLeft, Package, Calendar, MessageSquare, ChevronRight, CheckCircle 
 import portalService from '../../services/portal.service';
 import useQuotationSocket from '../../hooks/useQuotationSocket';
 import QuotationStatusBadge from './QuotationStatusBadge';
+import { describeBilling, formatDate, formatMoney, isExpired } from '../../utils/quotation';
 
 /**
  * PortalQuotationDetail
@@ -26,8 +27,8 @@ export default function PortalQuotationDetail({ quotationId, onBack }) {
   const [actionError, setActionError] = useState(null);
   const [actionPending, setActionPending] = useState(false);
 
+  // Live updates refetch behind the page; the skeleton is for the first load only.
   const load = useCallback(() => {
-    setLoading(true);
     portalService.getQuotation(quotationId)
       .then((data) => {
         setQuotation(data);
@@ -40,6 +41,7 @@ export default function PortalQuotationDetail({ quotationId, onBack }) {
   }, [quotationId]);
 
   const handleAccept = () => {
+    if (!window.confirm('Accept this quotation? This confirms the order.')) return;
     setActionError(null);
     setActionPending(true);
     portalService.acceptQuotation(quotationId)
@@ -59,7 +61,7 @@ export default function PortalQuotationDetail({ quotationId, onBack }) {
   // making them hit Refresh — same room/event the internal negotiation
   // thread already listens on (server/src/sockets/index.js broadcasts to
   // `quotation:${quotationId}` from portal.service.js / approval.service.js).
-  useQuotationSocket(quotationId, () => load());
+  useQuotationSocket(quotationId, load);
 
   if (loading) {
     return (
@@ -90,11 +92,10 @@ export default function PortalQuotationDetail({ quotationId, onBack }) {
     );
   }
 
-  const { status, lines, orderTotal, currentProposal, negotiationThread, expiresAt, confirmationDeadline, lastActivityAt } = quotation;
-  const negotiable = status === 'APPROVED' || status === 'NEGOTIATING';
+  const { status, lines, orderTotal, currentProposal, negotiationThread, expiresAt, confirmationDeadline, promisedDeliveryDate, lastActivityAt } = quotation;
+  const expired = isExpired(quotation);
+  const negotiable = (status === 'APPROVED' || status === 'NEGOTIATING') && !expired;
   const shortId = quotation.id?.slice(-8)?.toUpperCase();
-  const formatDate = (iso) => iso ? new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : null;
-  const formatMoney = (n) => typeof n === 'number' ? `$${n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '—';
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem', maxWidth: '760px' }}>
@@ -182,6 +183,11 @@ export default function PortalQuotationDetail({ quotationId, onBack }) {
                   <div style={{ fontSize: '0.75rem', color: 'var(--portal-text-4)', marginTop: '0.1rem' }}>
                     {line.quantity} × {formatMoney(Number(line.unitPrice))} {Number(line.discountPercent) > 0 ? `· ${line.discountPercent}% off` : ''}
                   </div>
+                  {line.lineType === 'RECURRING' && (
+                    <div style={{ fontSize: '0.75rem', color: 'var(--portal-text-4)', marginTop: '0.1rem' }}>
+                      {describeBilling(line, line.lineTotal)}
+                    </div>
+                  )}
                 </div>
               </div>
               <div style={{ fontSize: '0.875rem', fontWeight: '700', color: 'var(--portal-text-1)', flexShrink: 0 }}>
@@ -194,22 +200,29 @@ export default function PortalQuotationDetail({ quotationId, onBack }) {
           display: 'flex', alignItems: 'center', justifyContent: 'space-between',
           padding: '0.875rem 1.25rem', backgroundColor: 'var(--portal-surface-alt)',
         }}>
-          <span style={{ fontSize: '0.8125rem', color: 'var(--portal-text-2)', fontWeight: '600' }}>Total</span>
+          <span style={{ fontSize: '0.8125rem', color: 'var(--portal-text-2)', fontWeight: '600' }}>
+            Total{lines.some((l) => l.lineType === 'RECURRING') ? ' (incl. first month of recurring items)' : ''}
+          </span>
           <span style={{ fontSize: '1.125rem', color: 'var(--portal-text-1)', fontWeight: '700' }}>{formatMoney(orderTotal)}</span>
         </div>
       </div>
 
       {/* Dates */}
-      {(expiresAt || confirmationDeadline) && (
+      {(expiresAt || confirmationDeadline || promisedDeliveryDate) && (
         <div style={{ display: 'flex', gap: '1.25rem', flexWrap: 'wrap' }}>
           {expiresAt && (
             <span style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.8rem', color: 'var(--color-warning-500)' }}>
-              <Calendar size={13} /> Expires {formatDate(expiresAt)}
+              <Calendar size={13} /> {expired ? 'Expired' : 'Expires'} {formatDate(expiresAt)}
             </span>
           )}
           {confirmationDeadline && (
             <span style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.8rem', color: 'var(--color-danger-500)' }}>
               <Calendar size={13} /> Confirm by {formatDate(confirmationDeadline)}
+            </span>
+          )}
+          {promisedDeliveryDate && (
+            <span style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.8rem', color: 'var(--portal-text-2)' }}>
+              <Calendar size={13} /> Promised delivery {formatDate(promisedDeliveryDate)}
             </span>
           )}
         </div>

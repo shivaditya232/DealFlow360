@@ -50,6 +50,9 @@ model User {
   passwordHash String
   name         String
   role         UserRole
+  // false = waiting for an Admin to approve a self-signup, or removed from the
+  // team while their past quotations/approvals are kept. Cannot log in.
+  isActive     Boolean  @default(true)
   createdAt    DateTime @default(now())
 
   quotationsAsRep      Quotation[]           @relation("RepQuotations")
@@ -154,6 +157,9 @@ model Product {
   taxRate       Decimal @db.Decimal(5, 2)
   description   String?
   marginPercent Decimal @db.Decimal(5, 2)
+  // true = must be shipped from warehouse stock (backordered when there is
+  // none). false = service/software, nothing to ship.
+  isPhysical    Boolean @default(true)
 
   variants          ProductVariant[]
   priceListEntries  PriceListEntry[]
@@ -256,6 +262,9 @@ model Quotation {
   expiresAt            DateTime? // quotation expiry — lapsing triggers late-cancellation score check
   cancelledAt          DateTime?
   confirmationDeadline DateTime? // deadline for customer to confirm terms
+  // Set in the same transaction that confirms the order and cleared once
+  // fulfillment and billing have both succeeded; the job runner retries it.
+  processingPending    Boolean         @default(false)
   promisedDeliveryDate DateTime? // promised delivery date; compared against actual fulfillment for Deal Health slippage
 
   lines                QuotationLine[]
@@ -492,6 +501,7 @@ model Subscription {
   status           SubscriptionStatus @default(ACTIVE)
   currentPeriodEnd DateTime
   nextBillingDate  DateTime
+  endsAt           DateTime? // set for fixed-tenure contracts; no invoices from this date on
   cancelledAt      DateTime?
 
   billingEvents BillingEvent[]
@@ -547,9 +557,8 @@ model Payment {
 // =========================================================
 // CUSTOMER PORTAL NEGOTIATION
 // Single model for both rep- and customer-initiated proposals.
-// Overwrite-in-place: one row per quotation+term, each counter
-// overwrites the same row; the permanent record lives in AuditLog,
-// not in a chain of proposal rows.
+// Every offer is its own row, so the full thread is kept. At most one row per
+// quotation is PENDING; a counter marks the answered row COUNTERED.
 // =========================================================
 
 enum ProposedByType {
@@ -561,6 +570,7 @@ enum ProposalStatus {
   PENDING
   ACCEPTED
   REJECTED
+  COUNTERED // answered with a counter-offer, which is its own row
 }
 
 model NegotiationProposal {

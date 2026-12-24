@@ -1,10 +1,10 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { FileText, RefreshCw } from 'lucide-react';
 import portalService from '../../services/portal.service';
 import PortalSectionHeader from './PortalSectionHeader';
 import PortalEmptyState from './PortalEmptyState';
 import QuotationPreviewCard from './QuotationPreviewCard';
-import { getSocket } from '../../lib/socket';
+import useQuotationSocket from '../../hooks/useQuotationSocket';
 
 /**
  * PortalQuotations
@@ -13,12 +13,12 @@ import { getSocket } from '../../lib/socket';
  *
  * Backend: GET /api/portal/quotations (portal.routes.js — mounted).
  * Response shape per item:
- *   { id, status, blendedRiskScore, createdAt, updatedAt,
+ *   { id, status, createdAt, updatedAt,
  *     expiresAt, confirmationDeadline, lastActivityAt,
  *     lineCount, orderTotal }
  *
  * Portal-visible statuses (from portal.service.js on the server):
- *   APPROVED | NEGOTIATING | CONFIRMED | PENDING_APPROVAL
+ *   APPROVED | NEGOTIATING | CONFIRMED | PENDING_APPROVAL | FULFILLED
  */
 
 // Tabs match PORTAL_VISIBLE_STATUSES in server/src/services/portal.service.js
@@ -70,40 +70,33 @@ export default function PortalQuotations({ onOpenQuotation }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
 
+  // `loading` only shows the skeleton; live updates refetch behind the list.
+  const latestRequest = useRef(0);
   const load = useCallback(() => {
-    setLoading(true);
+    const request = ++latestRequest.current;
     portalService.listQuotations(activeStatus)
       .then((data) => {
+        if (request !== latestRequest.current) return;
         setQuotations(Array.isArray(data) ? data : []);
         setError(null);
       })
       .catch((err) => {
+        if (request !== latestRequest.current) return;
         setError(err.response?.data?.error || err.friendlyMessage || 'Failed to load quotations.');
       })
-      .finally(() => setLoading(false));
+      .finally(() => { if (request === latestRequest.current) setLoading(false); });
   }, [activeStatus]);
 
-  useEffect(() => {
+  const reload = useCallback(() => {
+    setLoading(true);
     load();
   }, [load]);
 
-  // Live refresh — a status change elsewhere (rep confirms, backorder
-  // resolves) used to only show up here after a manual reload.
   useEffect(() => {
-    const socket = getSocket();
-    if (!socket.connected) socket.connect();
-    const ids = quotations.map((q) => q.id).filter(Boolean);
-    const joinAll = () => { for (const id of ids) socket.emit('join', { quotationId: id }); };
-    const handleUpdate = () => load();
-    socket.on('connect', joinAll);
-    socket.on('quotation:update', handleUpdate);
-    if (socket.connected) joinAll();
-    return () => {
-      for (const id of ids) socket.emit('leave', { quotationId: id });
-      socket.off('connect', joinAll);
-      socket.off('quotation:update', handleUpdate);
-    };
-  }, [quotations]);
+    reload();
+  }, [reload]);
+
+  useQuotationSocket(null, load);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '0' }}>
@@ -112,7 +105,7 @@ export default function PortalQuotations({ onOpenQuotation }) {
         subtitle="Review and manage your open quotations and negotiation requests."
         action={
           <button
-            onClick={load}
+            onClick={reload}
             title="Refresh"
             disabled={loading}
             style={{

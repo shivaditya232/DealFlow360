@@ -1,5 +1,5 @@
 import React from 'react';
-import { CheckCircle2, Clock, MessageSquare, RotateCcw } from 'lucide-react';
+import { CheckCircle2, Clock, MessageSquare, RotateCcw, XCircle } from 'lucide-react';
 
 /**
  * ActivityTimeline
@@ -14,8 +14,8 @@ const ACTIVITY_ICONS = {
   ACCEPTED:   { icon: CheckCircle2, color: 'var(--color-primary-500)' },
   APPROVED:   { icon: CheckCircle2, color: 'var(--color-primary-500)' },
   FULFILLED:  { icon: CheckCircle2, color: 'var(--color-success-500)' },
-  REJECTED:   { icon: CheckCircle2, color: 'var(--color-danger-500)' },
-  CANCELLED:  { icon: CheckCircle2, color: 'var(--color-danger-500)' },
+  REJECTED:   { icon: XCircle, color: 'var(--color-danger-500)' },
+  CANCELLED:  { icon: XCircle, color: 'var(--color-danger-500)' },
   NEGOTIATING:{ icon: RotateCcw,    color: 'var(--accent-violet-500)' },
   PENDING_APPROVAL: { icon: Clock,  color: 'var(--color-warning-500)' },
   MESSAGE:    { icon: MessageSquare,color: 'var(--portal-text-3)' },
@@ -44,8 +44,8 @@ function ActivityItem({ item, isLast }) {
         width: '30px',
         height: '30px',
         borderRadius: '50%',
-        backgroundColor: `${color}18`,
-        border: `1px solid ${color}30`,
+        backgroundColor: `color-mix(in srgb, ${color} 10%, transparent)`,
+        border: `1px solid color-mix(in srgb, ${color} 20%, transparent)`,
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',

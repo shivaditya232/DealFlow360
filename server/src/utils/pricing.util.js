@@ -17,3 +17,13 @@ export function computeLineTotal({ quantity, unitPrice, discountPercent, taxRate
 export function roundMoney(amount) {
   return Math.round(Number(amount) * 100) / 100;
 }
+
+// A recurring line's unitPrice is a MONTHLY price (catalog units are
+// "license/month", "cluster/month", ...). What gets invoiced depends on how often
+// the customer is billed.
+const MONTHS_PER_CYCLE = { WEEKLY: 12 / 52, MONTHLY: 1, QUARTERLY: 3, YEARLY: 12 };
+
+/** Amount of one invoice for a recurring line billed on the given cycle. */
+export function computeCycleTotal(line, billingCycle) {
+  return roundMoney(computeLineTotal(line) * (MONTHS_PER_CYCLE[billingCycle] ?? 1));
+}

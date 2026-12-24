@@ -10,7 +10,7 @@ import {
 import Button from '../../components/ui/Button';
 import Input from '../../components/ui/Input';
 import PasswordInput from '../../components/ui/PasswordInput';
-import Checkbox from '../../components/ui/Checkbox';
+import ForgotPasswordForm from '../../components/auth/ForgotPasswordForm';
 import LoginBrandPanel from '../../components/layout/LoginBrandPanel';
 import { useAuth } from '../../context/AuthContext';
 import { validateLoginForm, validateLoginField } from '../../validators/auth.validator';
@@ -23,8 +23,8 @@ export default function Login() {
     companySlug: '',
     email: '',
     password: '',
-    rememberMe: false,
   });
+  const [resetting, setResetting] = useState(false);
 
   const [errors, setErrors] = useState({});
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -39,8 +39,7 @@ export default function Login() {
   }, [isAuthenticated, landing, navigate]);
 
   const handleChange = (e) => {
-    const { name, value, type, checked } = e.target;
-    const fieldValue = type === 'checkbox' ? checked : value;
+    const { name, value: fieldValue } = e.target;
 
     const nextData = {
       ...formData,
@@ -105,10 +104,9 @@ export default function Login() {
 
     try {
       const response = await login({
-        companySlug: formData.companySlug.trim(),
+        companySlug: formData.companySlug.trim().toLowerCase(),
         email: formData.email.trim(),
         password: formData.password,
-        rememberMe: formData.rememberMe,
       });
 
       setSubmitFeedback({
@@ -127,7 +125,9 @@ export default function Login() {
 
       let message = 'Unable to sign in. Please try again.';
 
-      if (status === 401) {
+      if (status === null) {
+        message = "Can't reach the server. Check your connection and try again.";
+      } else if (status === 401) {
         message = backendError || 'Invalid credentials';
       } else if (status === 404) {
         message = backendError || 'Company not found';
@@ -161,8 +161,10 @@ export default function Login() {
       <main className="df-form-panel">
         <div className="df-form-container">
           <header className="df-form-header">
-            <h1 className="df-form-title">Welcome back</h1>
-            <p className="df-form-subtitle">Sign in to continue to DealFlow360.</p>
+            <h1 className="df-form-title">{resetting ? 'Reset your password' : 'Welcome back'}</h1>
+            <p className="df-form-subtitle">
+              {resetting ? "We'll email you a code to confirm it's you." : 'Sign in to continue to DealFlow360.'}
+            </p>
           </header>
 
           {/* Feedback banner (shown during validation confirmation or error) */}
@@ -180,6 +182,19 @@ export default function Login() {
             </div>
           )}
 
+          {resetting ? (
+            <ForgotPasswordForm
+              initialSlug={formData.companySlug}
+              initialEmail={formData.email}
+              onCancel={() => setResetting(false)}
+              onDone={(account) => {
+                setFormData({ ...account, password: '' });
+                setErrors({});
+                setResetting(false);
+                setSubmitFeedback({ type: 'success', message: 'Password changed. Sign in with your new password.' });
+              }}
+            />
+          ) : (
           <form onSubmit={handleSubmit} className="df-login-form" noValidate>
             {/* Company Field (Company Slug) */}
             <Input
@@ -232,27 +247,14 @@ export default function Login() {
               startIcon={<Lock size={18} />}
             />
 
-            {/* Options Row: Remember Me + Forgot Password */}
-            <div className="df-form-options">
-              <Checkbox
-                id="rememberMe"
-                name="rememberMe"
-                label="Remember me"
-                checked={formData.rememberMe}
-                onChange={handleChange}
-                disabled={isSubmitting}
-              />
-
-              <a
-                href="#forgot-password"
-                className="df-forgot-link"
-                onClick={(e) => {
-                  e.preventDefault();
-                  alert('Password recovery will be available with the full auth flow.');
-                }}
+            <div className="df-form-options" style={{ justifyContent: 'flex-end' }}>
+              <button
+                type="button"
+                className="df-link-btn"
+                onClick={() => { setSubmitFeedback(null); setResetting(true); }}
               >
                 Forgot password?
-              </a>
+              </button>
             </div>
 
             {/* Primary Submit Button with Loading State */}
@@ -268,6 +270,7 @@ export default function Login() {
               Sign in
             </Button>
           </form>
+          )}
 
           {/* Footer link: Don't have an account? Create account */}
           <footer className="df-form-footer">

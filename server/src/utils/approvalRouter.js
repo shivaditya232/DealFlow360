@@ -3,59 +3,40 @@ import prisma from "../config/prisma.js";
 /**
  * Resolves which ApprovalStep rows need to be created for a given blendedRiskScore.
  *
+ * Fails safe: a score above zero is only waved through when a configured rule says
+ * so, or when it is below the lowest configured rule.
+ *  - no rules configured at all  -> Manager approval
+ *  - score in a gap between bands -> the next stricter band above it
+ *  - score above every band       -> everything any rule requires
+ *
  * @param {string} companyId
  * @param {number} blendedRiskScore
+ * @param {object} [db] pass a transaction client when calling inside one
  * @returns {Promise<Array<{ approverRole: string, stepOrder: number }>>}
  *   Empty array = within limits, no approval needed.
  */
-export async function resolveApprovalSteps(companyId, blendedRiskScore) {
-  if (blendedRiskScore === 0) return [];
+export async function resolveApprovalSteps(companyId, blendedRiskScore, db = prisma) {
+  const score = Number(blendedRiskScore);
+  if (score <= 0) return [];
 
-  // Fetch every rule configured for this company — not just the ones whose
-  // [min,max] band contains the score — so a score above the highest
-  // configured band can still be recognized as "worse than anything we have
-  // a rule for" instead of just vanishing (see fail-safe branch below).
-  const allRules = await prisma.approvalChainRule.findMany({
-    where: { companyId },
-    orderBy: { priority: "asc" },
-  });
+  const rules = (await db.approvalChainRule.findMany({ where: { companyId } })).map((r) => ({
+    min: Number(r.minDiscountPercent),
+    max: Number(r.maxDiscountPercent),
+    requiresManager: r.requiresManager,
+    requiresFinance: r.requiresFinance,
+  }));
+  if (!rules.length) return [{ approverRole: "MANAGER", stepOrder: 1 }];
 
-  if (!allRules.length) return [];
-
-  const matchingRules = allRules.filter(
-    (r) => Number(r.minDiscountPercent) <= blendedRiskScore && Number(r.maxDiscountPercent) >= blendedRiskScore
-  );
-
-  let effectiveRules = matchingRules;
-
-  if (matchingRules.length === 0) {
-    // Bug fix: a blendedRiskScore that exceeds EVERY configured rule's
-    // maxDiscountPercent (e.g. only a 10–30 "Manager" band is configured and
-    // a negotiated/entered discount produces a score of 34+, which is exactly
-    // what a ~49% discount against a stricter category limit can produce)
-    // used to fall through here with zero matching rules and silently
-    // auto-approve — the worse the violation, the LESS scrutiny it got,
-    // which is backwards for a platform whose whole premise is self-governing
-    // discount control. A gap above the highest band must fail safe to the
-    // strictest configured rule(s), never to "no approval needed". A score
-    // below the lowest configured minDiscountPercent is the only case that
-    // genuinely means "within limits" and skips approval.
-    const highestConfiguredMax = Math.max(...allRules.map((r) => Number(r.maxDiscountPercent)));
-    if (blendedRiskScore > highestConfiguredMax) {
-      effectiveRules = allRules;
-    } else {
-      return [];
-    }
+  let effective = rules.filter((r) => r.min <= score && r.max >= score);
+  if (!effective.length) {
+    if (score < Math.min(...rules.map((r) => r.min))) return [];
+    const above = rules.filter((r) => r.min > score);
+    const nextMin = Math.min(...above.map((r) => r.min));
+    effective = above.length ? above.filter((r) => r.min === nextMin) : rules;
   }
 
-  // Merge across all matching (or, in the fail-safe case, all configured) rules:
-  // if ANY rule requires Finance, we need Finance.
-  const requiresManager = effectiveRules.some((r) => r.requiresManager);
-  const requiresFinance = effectiveRules.some((r) => r.requiresFinance);
-
   const steps = [];
-  if (requiresManager) steps.push({ approverRole: "MANAGER", stepOrder: 1 });
-  if (requiresFinance) steps.push({ approverRole: "FINANCE", stepOrder: 2 });
-
+  if (effective.some((r) => r.requiresManager)) steps.push({ approverRole: "MANAGER", stepOrder: 1 });
+  if (effective.some((r) => r.requiresFinance)) steps.push({ approverRole: "FINANCE", stepOrder: 2 });
   return steps;
 }

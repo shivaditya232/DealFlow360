@@ -3,6 +3,7 @@ import { hashPassword, comparePassword } from "../utils/password.util.js";
 import { signAccessToken } from "../utils/jwt.util.js";
 import { assertNotRateLimited, recordFailedAttempt, clearFailedAttempts } from "../utils/rateLimit.util.js";
 import { httpError } from "../utils/httpError.js";
+import { isForeignKeyError } from "../utils/prismaError.util.js";
 import { isEmailVerified, consumeEmailVerification, verifyOtp } from "./otp.service.js";
 
 // Login always needs an EXISTING company (you can't log in to a workspace
@@ -41,6 +42,12 @@ function buildToken({ id, companyId, accountType, role }) {
   return signAccessToken({ sub: id, companyId, accountType, role: role ?? null });
 }
 
+function assertActive(user) {
+  if (!user.isActive) {
+    throw httpError(403, "This account isn't active. Ask an admin of your company to approve it.");
+  }
+}
+
 // role is intentionally NOT accepted from the caller here — see below.
 export async function signup({ companySlug, accountType, email, password, name }) {
   // Email must have been OTP-verified (POST /api/otp/request then /api/otp/verify)
@@ -59,8 +66,8 @@ export async function signup({ companySlug, accountType, email, password, name }
     // only ever self-register as SALES_REP — MANAGER/FINANCE/ADMIN are never
     // accepted from the client (that was the original privilege-escalation
     // bug: any caller could POST role:"ADMIN" and grant themselves admin on
-    // someone else's company). There's no invite flow yet to promote a
-    // SALES_REP to MANAGER/FINANCE after the fact — that's a follow-up.
+    // someone else's company). Knowing a company's slug proves nothing, so a
+    // joiner stays inactive until an Admin approves them on the Team page.
     const { company, isNewCompany } = await resolveOrCreateCompany(companySlug);
     const role = isNewCompany ? "ADMIN" : "SALES_REP";
 
@@ -70,9 +77,15 @@ export async function signup({ companySlug, accountType, email, password, name }
     if (existing) throw httpError(409, "An account with this email already exists in this company");
 
     const user = await prisma.user.create({
-      data: { companyId: company.id, email, passwordHash, name, role },
+      data: { companyId: company.id, email, passwordHash, name, role, isActive: isNewCompany },
     });
     await consumeEmailVerification(email);
+    if (!user.isActive) {
+      return {
+        pendingApproval: true,
+        message: `Your account was created. An admin of ${company.name} has to approve it before you can sign in.`,
+      };
+    }
     const token = buildToken({ id: user.id, companyId: company.id, accountType, role: user.role });
     return {
       token,
@@ -130,8 +143,8 @@ export async function signup({ companySlug, accountType, email, password, name }
 export async function listTeamMembers(companyId) {
   return prisma.user.findMany({
     where: { companyId },
-    select: { id: true, name: true, email: true, role: true },
-    orderBy: { name: "asc" },
+    select: { id: true, name: true, email: true, role: true, isActive: true },
+    orderBy: [{ isActive: "asc" }, { name: "asc" }],
   });
 }
 
@@ -160,12 +173,13 @@ export async function createTeamMember(companyId, { name, email, password, role 
 // never touch another company's user by guessing an id. Guards against an
 // Admin demoting themselves out of the only ADMIN seat in the company —
 // same "don't lock yourself out" reasoning as removeTeamMember below.
-export async function updateTeamMember(companyId, userId, { name, role }) {
+export async function updateTeamMember(companyId, userId, { name, role, isActive }) {
   const existing = await prisma.user.findFirst({ where: { id: userId, companyId } });
   if (!existing) throw httpError(404, "Team member not found");
 
-  if (role && role !== "ADMIN" && existing.role === "ADMIN") {
-    const adminCount = await prisma.user.count({ where: { companyId, role: "ADMIN" } });
+  const losesAdmin = (role && role !== "ADMIN") || isActive === false;
+  if (losesAdmin && existing.role === "ADMIN" && existing.isActive) {
+    const adminCount = await prisma.user.count({ where: { companyId, role: "ADMIN", isActive: true } });
     if (adminCount <= 1) {
       throw httpError(409, "Can't demote the only Admin in the company — promote someone else first.");
     }
@@ -176,18 +190,17 @@ export async function updateTeamMember(companyId, userId, { name, role }) {
     data: {
       ...(name !== undefined ? { name } : {}),
       ...(role !== undefined ? { role } : {}),
+      ...(isActive !== undefined ? { isActive } : {}),
     },
   });
-  return { user: { id: user.id, name: user.name, email: user.email, role: user.role } };
+  return { user: { id: user.id, name: user.name, email: user.email, role: user.role, isActive: user.isActive } };
 }
 
 // Admin-only — remove a teammate. Blocks removing yourself (avoids an Admin
 // locking themselves out mid-session) and removing the last remaining Admin
-// in the company. Otherwise hard-deletes the User row; if that user already
-// has activity tied to them (quotations as rep, approval steps, audit logs,
-// negotiation proposals — none of which cascade-delete), Postgres refuses
-// the delete (P2003) and that's surfaced as a friendly 409 rather than a
-// crash, same pattern as product/warehouse deletion.
+// in the company. Someone with history (quotations, approvals, audit logs) can't
+// be deleted without corrupting it, so their account is deactivated instead:
+// they lose access at once and their past work keeps their name on it.
 export async function removeTeamMember(companyId, userId, callerId) {
   const existing = await prisma.user.findFirst({ where: { id: userId, companyId } });
   if (!existing) throw httpError(404, "Team member not found");
@@ -196,8 +209,8 @@ export async function removeTeamMember(companyId, userId, callerId) {
     throw httpError(400, "You can't remove your own account.");
   }
 
-  if (existing.role === "ADMIN") {
-    const adminCount = await prisma.user.count({ where: { companyId, role: "ADMIN" } });
+  if (existing.role === "ADMIN" && existing.isActive) {
+    const adminCount = await prisma.user.count({ where: { companyId, role: "ADMIN", isActive: true } });
     if (adminCount <= 1) {
       throw httpError(409, "Can't remove the only Admin in the company — promote someone else first.");
     }
@@ -206,13 +219,9 @@ export async function removeTeamMember(companyId, userId, callerId) {
   try {
     await prisma.user.delete({ where: { id: userId } });
   } catch (err) {
-    if (err.code === "P2003" || err.code === "P2014") {
-      throw httpError(
-        409,
-        "Can't remove this teammate — they already have quotations, approvals, or activity tied to their account."
-      );
-    }
-    throw err;
+    if (!isForeignKeyError(err)) throw err;
+    await prisma.user.update({ where: { id: userId }, data: { isActive: false } });
+    return { id: userId, deleted: false, deactivated: true };
   }
   return { id: userId, deleted: true };
 }
@@ -234,6 +243,7 @@ export async function login({ companySlug, email, password }) {
       throw httpError(401, "Invalid credentials");
     }
     await clearFailedAttempts(companySlug, email);
+    assertActive(user);
     const token = buildToken({ id: user.id, companyId: company.id, accountType: "INTERNAL", role: user.role });
     return {
       token,
@@ -265,50 +275,38 @@ export async function login({ companySlug, email, password }) {
 }
 
 export async function otpLogin({ email, otp, companySlug }) {
-  // 1. Verify OTP first (burns OTP on success, throws on mismatch/expiry with remaining attempts)
+  // A company that doesn't exist is an error, never "any company". Checked before
+  // the OTP is used up, so a typo doesn't cost the user their code.
+  const company = companySlug ? await resolveCompany(companySlug) : null;
+
   await verifyOtp(email, otp);
   await consumeEmailVerification(email);
 
-  // 2. Resolve company if supplied
-  let company = null;
-  if (companySlug) {
-    company = await prisma.company.findUnique({ where: { slug: companySlug } });
+  const where = { email, ...(company ? { companyId: company.id } : {}) };
+  const [users, customers] = await Promise.all([
+    prisma.user.findMany({ where, include: { company: true } }),
+    prisma.customer.findMany({ where, include: { company: true } }),
+  ]);
+
+  if (!company && users.length + customers.length > 1) {
+    throw httpError(400, "This email is used in more than one company. Please enter the company as well.");
   }
 
-  // 3. Look for Internal User
-  const userWhere = companySlug && company
-    ? { companyId_email: { companyId: company.id, email } }
-    : { email };
-
-  const user = await prisma.user.findFirst({
-    where: userWhere,
-    include: { company: true },
-  });
-
+  const user = users[0];
   if (user) {
-    const token = buildToken({ id: user.id, companyId: user.companyId, accountType: "INTERNAL", role: user.role });
+    assertActive(user);
     return {
-      token,
+      token: buildToken({ id: user.id, companyId: user.companyId, accountType: "INTERNAL", role: user.role }),
       landing: "DASHBOARD",
       user: { id: user.id, name: user.name, email: user.email, role: user.role },
       company: { id: user.company.id, slug: user.company.slug, name: user.company.name },
     };
   }
 
-  // 4. Look for Customer
-  const customerWhere = companySlug && company
-    ? { companyId_email: { companyId: company.id, email } }
-    : { email };
-
-  const customer = await prisma.customer.findFirst({
-    where: customerWhere,
-    include: { company: true },
-  });
-
+  const customer = customers[0];
   if (customer) {
-    const token = buildToken({ id: customer.id, companyId: customer.companyId, accountType: "CUSTOMER", role: null });
     return {
-      token,
+      token: buildToken({ id: customer.id, companyId: customer.companyId, accountType: "CUSTOMER", role: null }),
       landing: "PORTAL",
       customer: { id: customer.id, name: customer.name, email: customer.email },
       company: { id: customer.company.id, slug: customer.company.slug, name: customer.company.name },
@@ -316,4 +314,25 @@ export async function otpLogin({ email, otp, companySlug }) {
   }
 
   throw httpError(404, "No account found associated with this email address. Please sign up.");
+}
+
+// Forgot password: the emailed OTP proves the caller owns the address.
+export async function resetPassword({ companySlug, email, otp, password }) {
+  const company = await resolveCompany(companySlug);
+  await verifyOtp(email, otp);
+  await consumeEmailVerification(email);
+
+  const passwordHash = await hashPassword(password);
+  const where = { companyId: company.id, email };
+  const users = await prisma.user.updateMany({ where, data: { passwordHash } });
+  if (users.count === 0) {
+    // Customers without a portal password haven't signed up yet; they use signup.
+    const customers = await prisma.customer.updateMany({
+      where: { ...where, portalPasswordHash: { not: null } },
+      data: { portalPasswordHash: passwordHash },
+    });
+    if (customers.count === 0) throw httpError(404, "No account found for this email in that company.");
+  }
+  await clearFailedAttempts(companySlug, email);
+  return { message: "Password updated. You can sign in now." };
 }

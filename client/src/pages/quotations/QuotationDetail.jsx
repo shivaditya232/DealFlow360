@@ -1,31 +1,24 @@
 import React, { useEffect, useState, useCallback } from 'react';
-import { useParams, useNavigate, Link } from 'react-router-dom';
-import { ArrowLeft, Plus, Trash2, Sparkles, Send, MessageSquare, ChevronRight } from 'lucide-react';
+import { useParams, Link } from 'react-router-dom';
+import { ArrowLeft, Plus, Trash2, Sparkles, Send, MessageSquare, ChevronRight, Pencil, RotateCcw, Ban } from 'lucide-react';
 import TopBar from '../../components/layout/TopBar';
 import Card from '../../components/ui/Card';
 import Badge from '../../components/ui/Badge';
 import Skeleton from '../../components/ui/Skeleton';
 import AddLineModal from './AddLineModal';
+import EditLineModal from './EditLineModal';
 import quotationService from '../../services/quotation.service';
 import configService from '../../services/config.service';
 import useQuotationSocket from '../../hooks/useQuotationSocket';
-
-const STATUS_VARIANT = {
-  DRAFT: 'neutral',
-  PENDING_APPROVAL: 'warning',
-  APPROVED: 'success',
-  NEGOTIATING: 'violet',
-  CONFIRMED: 'primary',
-  REJECTED: 'danger',
-};
+import { describeBilling, formatDate, isExpired, statusLabel, statusVariant } from '../../utils/quotation';
 
 export default function QuotationDetail() {
   const { id } = useParams();
-  const navigate = useNavigate();
   const [quotation, setQuotation] = useState(null);
   const [upsell, setUpsell] = useState([]);
   const [discountLimits, setDiscountLimits] = useState(null);
   const [addLineOpen, setAddLineOpen] = useState(false);
+  const [editingLine, setEditingLine] = useState(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState(null);
   const [notice, setNotice] = useState(null);
@@ -41,16 +34,19 @@ export default function QuotationDetail() {
   // proposal, a status change from the approval chain, etc.) just re-fetches
   // rather than patching state in place — several backend services can touch
   // the same quotation and we want a single source of truth per refresh.
-  useQuotationSocket(id, () => load());
+  useQuotationSocket(id, load);
 
   const isDraft = quotation?.status === 'DRAFT';
+  const expired = ['APPROVED', 'NEGOTIATING'].includes(quotation?.status) && isExpired(quotation);
+  const canReopen = quotation?.status === 'REJECTED' || expired;
+  const canCancel = quotation && !['CONFIRMED', 'FULFILLED', 'CANCELLED'].includes(quotation.status);
 
   const handleDeleteLine = async (lineId) => {
     try {
       await quotationService.deleteLine(id, lineId);
       load();
-    } catch {
-      setError('Could not remove that line.');
+    } catch (err) {
+      setError(err.friendlyMessage || 'Could not remove that line.');
     }
   };
 
@@ -58,14 +54,38 @@ export default function QuotationDetail() {
     try {
       await quotationService.addLine(id, { productId, quantity: 1, discountPercent: 0 });
       load();
-    } catch {
-      setError('Could not add that suggestion.');
+    } catch (err) {
+      setError(err.friendlyMessage || 'Could not add that suggestion.');
     }
+  };
+
+  const changeStatus = async (action, successNotice) => {
+    setSubmitting(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await action();
+      setNotice(successNotice);
+      load();
+    } catch (err) {
+      setError(err.friendlyMessage || 'Could not update this quotation.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleReopen = () =>
+    changeStatus(() => quotationService.reopen(id), 'Back in draft — revise it and submit again.');
+
+  const handleCancel = () => {
+    if (!window.confirm("Cancel this quotation? This can't be undone.")) return;
+    changeStatus(() => quotationService.cancel(id), 'Quotation cancelled.');
   };
 
   const handleSubmit = async () => {
     setSubmitting(true);
     setError(null);
+    setNotice(null);
     try {
       const result = await quotationService.submit(id);
       setNotice(
@@ -104,9 +124,20 @@ export default function QuotationDetail() {
         actions={
           quotation && (
             <>
-              <Badge variant={STATUS_VARIANT[quotation.status] || 'neutral'} dot>{quotation.status.replace('_', ' ')}</Badge>
+              <Badge variant={statusVariant(quotation.status)} dot>{statusLabel(quotation.status)}</Badge>
+              {expired && <Badge variant="danger">Expired</Badge>}
+              {canCancel && (
+                <button type="button" className="df-btn df-btn-outline df-btn-sm" onClick={handleCancel} disabled={submitting}>
+                  <Ban size={14} /> Cancel Quotation
+                </button>
+              )}
+              {canReopen && (
+                <button type="button" className="df-btn df-btn-primary df-btn-sm" onClick={handleReopen} disabled={submitting}>
+                  <RotateCcw size={14} /> Reopen as Draft
+                </button>
+              )}
               {isDraft && (
-                <button type="button" className="df-btn df-btn-primary df-btn-sm" onClick={handleSubmit} disabled={submitting}>
+                <button type="button" className="df-btn df-btn-primary df-btn-sm" onClick={handleSubmit} disabled={submitting || quotation.lines.length === 0}>
                   <Send size={14} /> {submitting ? 'Submitting…' : 'Submit for Approval'}
                 </button>
               )}
@@ -122,7 +153,7 @@ export default function QuotationDetail() {
         {!quotation ? (
           <Card><Skeleton height={220} /></Card>
         ) : (
-          <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 20, alignItems: 'start' }}>
+          <div className="df-split">
             <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
               <Card style={{ padding: 0 }}>
                 <div className="df-card-header" style={{ padding: '18px 20px 0' }}>
@@ -158,6 +189,9 @@ export default function QuotationDetail() {
                             <div className="df-text-sm df-text-muted">
                               {line.product.category}{line.variant ? ` · ${line.variant.attributeValue}` : ''}
                             </div>
+                            {line.lineType === 'RECURRING' && (
+                              <div className="df-text-sm df-text-muted">{describeBilling(line, line.lineTotal)}</div>
+                            )}
                           </td>
                           <td>{line.quantity}</td>
                           <td>${Number(line.unitPrice).toLocaleString()}</td>
@@ -169,7 +203,10 @@ export default function QuotationDetail() {
                             </span>
                           </td>
                           {isDraft && (
-                            <td>
+                            <td style={{ whiteSpace: 'nowrap' }}>
+                              <button type="button" className="df-icon-btn" style={{ border: 'none' }} onClick={() => setEditingLine(line)} aria-label="Edit line">
+                                <Pencil size={14} />
+                              </button>
                               <button type="button" className="df-icon-btn" style={{ border: 'none' }} onClick={() => handleDeleteLine(line.id)} aria-label="Remove line">
                                 <Trash2 size={14} />
                               </button>
@@ -245,7 +282,7 @@ export default function QuotationDetail() {
               </Link>
             </div>
 
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 20, position: 'sticky', top: 88 }}>
+            <div className="df-split-side" style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
               <Card>
                 <div className="df-card-title df-mt-8" style={{ marginBottom: 14 }}>Summary</div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 10, fontSize: 13 }}>
@@ -259,6 +296,18 @@ export default function QuotationDetail() {
                       ${quotation.lines.reduce((s, l) => s + l.lineTotal, 0).toLocaleString()}
                     </span>
                   </div>
+                  {quotation.lines.some((l) => l.lineType === 'RECURRING') && (
+                    <div className="df-text-sm df-text-muted">Recurring lines count for one month.</div>
+                  )}
+                  {quotation.expiresAt && (
+                    <div className="df-flex-between"><span className="df-text-muted">Expires</span><span>{formatDate(quotation.expiresAt)}</span></div>
+                  )}
+                  {quotation.confirmationDeadline && (
+                    <div className="df-flex-between"><span className="df-text-muted">Confirm by</span><span>{formatDate(quotation.confirmationDeadline)}</span></div>
+                  )}
+                  {quotation.promisedDeliveryDate && (
+                    <div className="df-flex-between"><span className="df-text-muted">Promised delivery</span><span>{formatDate(quotation.promisedDeliveryDate)}</span></div>
+                  )}
                   {quotation.blendedRiskScore != null && (
                     <div className="df-flex-between">
                       <span className="df-text-muted">Blended Risk Score</span>
@@ -271,6 +320,13 @@ export default function QuotationDetail() {
           </div>
         )}
       </div>
+
+      <EditLineModal
+        line={editingLine}
+        quotationId={id}
+        onClose={() => setEditingLine(null)}
+        onSaved={() => { setEditingLine(null); load(); }}
+      />
 
       {quotation && (
         <AddLineModal

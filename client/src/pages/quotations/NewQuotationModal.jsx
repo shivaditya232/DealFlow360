@@ -8,12 +8,13 @@ import customerService from '../../services/customer.service';
 import quotationService from '../../services/quotation.service';
 
 const TIERS = ['BRONZE', 'SILVER', 'GOLD'];
+const EMPTY_CUSTOMER = { name: '', email: '', tier: 'BRONZE' };
 
 export default function NewQuotationModal({ open, onClose, onCreated }) {
   const [customers, setCustomers] = useState([]);
   const [search, setSearch] = useState('');
   const [mode, setMode] = useState('pick'); // 'pick' | 'create'
-  const [newCustomer, setNewCustomer] = useState({ name: '', email: '', tier: 'BRONZE' });
+  const [newCustomer, setNewCustomer] = useState(EMPTY_CUSTOMER);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState(null);
 
@@ -22,6 +23,7 @@ export default function NewQuotationModal({ open, onClose, onCreated }) {
     setError(null);
     setMode('pick');
     setSearch('');
+    setNewCustomer(EMPTY_CUSTOMER);
     customerService.list().then(setCustomers).catch(() => setError('Could not load customers.'));
   }, [open]);
 
@@ -35,8 +37,8 @@ export default function NewQuotationModal({ open, onClose, onCreated }) {
     try {
       const q = await quotationService.create(customerId);
       onCreated(q.id);
-    } catch {
-      setError('Could not create quotation.');
+    } catch (err) {
+      setError(err.friendlyMessage || 'Could not create quotation.');
     } finally {
       setSubmitting(false);
     }
@@ -51,6 +53,12 @@ export default function NewQuotationModal({ open, onClose, onCreated }) {
     setError(null);
     try {
       const customer = await customerService.create(newCustomer);
+      // The customer exists from here on. If starting the quotation fails, the list
+      // shows them ready to pick, so a retry doesn't create them a second time.
+      setCustomers((list) => [customer, ...list]);
+      setSearch(customer.email);
+      setMode('pick');
+      setNewCustomer(EMPTY_CUSTOMER);
       await pickCustomer(customer.id);
     } catch (err) {
       setError(err.response?.data?.error || 'Could not create customer.');

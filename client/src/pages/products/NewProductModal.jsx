@@ -14,6 +14,7 @@ const EMPTY = {
   taxRate: '',
   marginPercent: '',
   description: '',
+  isPhysical: true,
   baseProductId: '',
   upsellMinMargin: '',
   upsellPromoted: false,
@@ -64,6 +65,7 @@ export default function NewProductModal({ open, onClose, onCreated, existingProd
         taxRate: form.taxRate === '' ? 0 : Number(form.taxRate),
         marginPercent: form.marginPercent === '' ? 0 : Number(form.marginPercent),
         description: form.description.trim() || null,
+        isPhysical: form.isPhysical,
         upsell: form.baseProductId
           ? {
               baseProductId: form.baseProductId,
@@ -99,6 +101,11 @@ export default function NewProductModal({ open, onClose, onCreated, existingProd
         </div>
 
         <Input label="Description" value={form.description} onChange={set('description')} placeholder="Optional" />
+
+        <Checkbox name="isPhysical" label="Physical item that ships from a warehouse" checked={form.isPhysical} onChange={set('isPhysical')} />
+        <p className="df-text-sm df-text-muted" style={{ margin: '4px 0 12px' }}>
+          Leave unticked for services, licences and subscriptions: they need no stock.
+        </p>
 
         <Select
           label="Recommend for (base product)"

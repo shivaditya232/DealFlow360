@@ -4,6 +4,8 @@ import { ArrowLeft, Send, MessageSquare, CheckCircle, X } from 'lucide-react';
 import portalService from '../../services/portal.service';
 import useQuotationSocket from '../../hooks/useQuotationSocket';
 import QuotationStatusBadge from '../../components/customer-portal/QuotationStatusBadge';
+import NegotiationMessage from '../../components/NegotiationMessage';
+import { describeProposal, isExpired } from '../../utils/quotation';
 
 /**
  * PortalNegotiationChatPage
@@ -32,6 +34,7 @@ export default function PortalNegotiationChatPage() {
   const [showRejectForm, setShowRejectForm] = useState(false);
   const [message, setMessage] = useState('');
   const [discountPercent, setDiscountPercent] = useState('');
+  const [deliveryDate, setDeliveryDate] = useState('');
   const [rejectMessage, setRejectMessage] = useState('');
   const threadEndRef = useRef(null);
 
@@ -43,7 +46,7 @@ export default function PortalNegotiationChatPage() {
   }, [id]);
 
   useEffect(() => { load(); }, [load]);
-  useQuotationSocket(id, () => load());
+  useQuotationSocket(id, load);
 
   useEffect(() => {
     threadEndRef.current?.scrollIntoView({ block: 'end' });
@@ -58,6 +61,7 @@ export default function PortalNegotiationChatPage() {
         setShowRejectForm(false);
         setMessage('');
         setDiscountPercent('');
+        setDeliveryDate('');
         setRejectMessage('');
         load();
       })
@@ -65,26 +69,36 @@ export default function PortalNegotiationChatPage() {
       .finally(() => setActionPending(false));
   };
 
-  const handleAccept = () => runAction(() => portalService.acceptQuotation(id));
-  const handleAcceptProposal = (proposalId) => runAction(() => portalService.customerAcceptProposal(proposalId));
+  const handleAccept = () => {
+    if (!window.confirm('Accept this quotation? This confirms the order.')) return;
+    runAction(() => portalService.acceptQuotation(id));
+  };
+  const handleAcceptProposal = (proposal) => {
+    const terms = describeProposal(proposal, quotation.lines);
+    if (!window.confirm(`Accept this counter-offer${terms ? ` (${terms})` : ''}? This confirms the order, unless the new terms still need the seller's approval.`)) return;
+    runAction(() => portalService.customerAcceptProposal(proposal.id));
+  };
   const handleRejectProposal = (proposalId) => runAction(() => portalService.customerRejectProposal(proposalId, rejectMessage.trim()));
   const handleSendProposal = (e) => {
     e.preventDefault();
     const trimmedMessage = message.trim();
     const parsedDiscount = discountPercent !== '' ? Number(discountPercent) : undefined;
-    if (!trimmedMessage && parsedDiscount === undefined) {
-      setActionError('Add a message or a requested discount before sending.');
+    if (!trimmedMessage && parsedDiscount === undefined && !deliveryDate) {
+      setActionError('Add a message, a discount or a delivery date before sending.');
       return;
     }
     runAction(() => portalService.createProposal(id, {
       proposedChanges: parsedDiscount !== undefined ? { discountPercent: parsedDiscount } : null,
       message: trimmedMessage || null,
+      requestedDeliveryDate: deliveryDate ? new Date(`${deliveryDate}T12:00:00`).toISOString() : null,
     }));
   };
 
   const thread = quotation?.negotiationThread || [];
   const { status, currentProposal } = quotation || {};
-  const negotiable = status === 'APPROVED' || status === 'NEGOTIATING';
+  const open = status === 'APPROVED' || status === 'NEGOTIATING';
+  const expired = open && isExpired(quotation);
+  const negotiable = open && !expired;
   const shortId = quotation?.id?.slice(-8)?.toUpperCase();
 
   return (
@@ -97,8 +111,8 @@ export default function PortalNegotiationChatPage() {
         }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', minWidth: 0 }}>
             <button
-              onClick={() => navigate('/portal')}
-              aria-label="Back to portal"
+              onClick={() => navigate('/portal', { state: { quotationId: id } })}
+              aria-label="Back to quotation"
               style={{
                 display: 'flex', alignItems: 'center', justifyContent: 'center',
                 width: '32px', height: '32px', borderRadius: '8px',
@@ -141,17 +155,7 @@ export default function PortalNegotiationChatPage() {
             </div>
           ) : (
             thread.map((m) => (
-              <div key={m.id}>
-                <div className={`df-msg ${m.from === 'CUSTOMER' ? 'customer' : 'rep'}`}>
-                  {m.message && <div>{m.message}</div>}
-                  {m.proposedChanges && Object.keys(m.proposedChanges).length > 0 && (
-                    <div style={{ fontSize: 11.5, marginTop: 4, opacity: 0.9 }}>
-                      Proposed: {Object.entries(m.proposedChanges).map(([k, v]) => `${k}: ${v}`).join(', ')}
-                    </div>
-                  )}
-                  <div className="df-msg-meta">{m.fromName} · {new Date(m.createdAt).toLocaleString()}</div>
-                </div>
-              </div>
+              <NegotiationMessage key={m.id} message={m} lines={quotation.lines} />
             ))
           )}
           <div ref={threadEndRef} />
@@ -160,11 +164,17 @@ export default function PortalNegotiationChatPage() {
         {/* Composer / actions */}
         {!loading && quotation && (
           <div style={{ borderTop: '1px solid var(--portal-border)', padding: '1rem 1.25rem', flexShrink: 0 }}>
-            {status === 'CONFIRMED' && (
-              <EmptyNotice icon={CheckCircle} color="var(--color-success-500)" text="This quotation is confirmed. No further changes can be proposed." />
+            {(status === 'CONFIRMED' || status === 'FULFILLED') && (
+              <EmptyNotice icon={CheckCircle} color="var(--color-success-500)" text={`This order is ${status === 'FULFILLED' ? 'fulfilled' : 'confirmed'}. No further changes can be proposed.`} />
+            )}
+            {expired && (
+              <EmptyNotice icon={X} color="var(--color-danger-500)" text="This quotation has expired. Ask your sales rep to renew it." />
+            )}
+            {negotiable && currentProposal?.proposedByType === 'CUSTOMER' && (
+              <EmptyNotice icon={MessageSquare} color="var(--color-warning-500)" text="Your request is with your sales rep. You can reply once they answer." />
             )}
             {status === 'PENDING_APPROVAL' && (
-              <EmptyNotice icon={MessageSquare} color="var(--color-warning-500)" text="This quotation is awaiting internal approval before it can be negotiated." />
+              <EmptyNotice icon={MessageSquare} color="var(--color-warning-500)" text="This quotation is being approved by the seller. You'll be able to continue once that's done." />
             )}
 
             {negotiable && (
@@ -174,7 +184,7 @@ export default function PortalNegotiationChatPage() {
                 )}
                 {currentProposal?.proposedByType === 'REP' && (
                   <>
-                    <ActionButton primary onClick={() => handleAcceptProposal(currentProposal.id)} disabled={actionPending} label="Accept Counter-Offer" icon={CheckCircle} />
+                    <ActionButton primary onClick={() => handleAcceptProposal(currentProposal)} disabled={actionPending} label="Accept Counter-Offer" icon={CheckCircle} />
                     <ActionButton
                       danger
                       onClick={() => { setShowRejectForm((o) => !o); setShowCounterForm(false); }}
@@ -185,7 +195,7 @@ export default function PortalNegotiationChatPage() {
                   </>
                 )}
                 {(!currentProposal || currentProposal.proposedByType === 'REP') && (
-                  <ActionButton onClick={() => { setShowCounterForm((o) => !o); setShowRejectForm(false); }} disabled={actionPending} label={showCounterForm ? 'Cancel' : 'Counter with a Discount'} icon={MessageSquare} />
+                  <ActionButton onClick={() => { setShowCounterForm((o) => !o); setShowRejectForm(false); }} disabled={actionPending} label={showCounterForm ? 'Cancel' : currentProposal ? 'Counter' : 'Request a Change'} icon={MessageSquare} />
                 )}
               </div>
             )}
@@ -232,6 +242,20 @@ export default function PortalNegotiationChatPage() {
                       border: '1px solid var(--portal-border-strong)',
                       backgroundColor: 'var(--portal-bg)', color: 'var(--portal-text-1)',
                       fontSize: '0.8125rem', width: '140px',
+                    }}
+                  />
+                </label>
+                <label style={{ display: 'flex', flexDirection: 'column', gap: '0.3rem' }}>
+                  <span style={{ fontSize: '0.75rem', color: 'var(--portal-text-3)', fontWeight: '600' }}>Requested delivery date (optional)</span>
+                  <input
+                    type="date"
+                    value={deliveryDate}
+                    onChange={(e) => setDeliveryDate(e.target.value)}
+                    style={{
+                      padding: '0.5rem 0.75rem', borderRadius: '7px',
+                      border: '1px solid var(--portal-border-strong)',
+                      backgroundColor: 'var(--portal-bg)', color: 'var(--portal-text-1)',
+                      fontSize: '0.8125rem', width: '170px',
                     }}
                   />
                 </label>

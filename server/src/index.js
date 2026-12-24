@@ -15,9 +15,11 @@ import customerRoutes from "./routes/customer.routes.js";
 import productRoutes from "./routes/product.routes.js";
 import stockRoutes from "./routes/stock.routes.js";
 import reportRoutes from "./routes/report.routes.js";
+import billingRoutes from "./routes/billing.routes.js";
 import warehouseRoutes from "./routes/warehouse.routes.js";
 import { errorHandler } from "./middleware/error.middleware.js";
 import { initSocketIO } from "./sockets/index.js";
+import { startJobs } from "./jobs/index.js";
 
 const app = express();
 
@@ -37,13 +39,14 @@ app.use("/api/customers", customerRoutes);
 app.use("/api/products", productRoutes);
 app.use("/api/stock", stockRoutes);
 app.use("/api/reports", reportRoutes);
+app.use("/api/billing", billingRoutes);
 app.use("/api/warehouses", warehouseRoutes);
 
 app.use(errorHandler);
 
 // Socket.IO needs the raw http.Server (not the Express app) to attach to —
-// approval.service.js, portal.service.js and proposalExpiry.service.js
-// already call broadcast(quotationId, ...) throughout the negotiation and
+// the services
+// call broadcast(quotationId, ...) throughout the negotiation and
 // approval flows; without this, initSocketIO() is never called, io stays
 // undefined, and every one of those broadcasts silently no-ops.
 const httpServer = http.createServer(app);
@@ -51,6 +54,7 @@ initSocketIO(httpServer);
 
 httpServer.listen(config.port, () => {
   console.log(`Server listening on port ${config.port} (HTTP + Socket.IO)`);
+  startJobs();
 });
 
 export default app;

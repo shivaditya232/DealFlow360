@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { useLocation } from 'react-router-dom';
 import CustomerSidebar from './CustomerSidebar';
 import CustomerTopbar from './CustomerTopbar';
 import PortalOverview from './PortalOverview';
@@ -63,8 +64,10 @@ function useMediaQuery(query) {
 }
 
 export default function CustomerPortalShell() {
-  const [activeView, setActiveView] = useState('overview');
-  const [selectedQuotationId, setSelectedQuotationId] = useState(null);
+  // The negotiation page passes the quotation it came from when going back.
+  const returnTo = useLocation().state?.quotationId ?? null;
+  const [activeView, setActiveView] = useState(returnTo ? 'quotations' : 'overview');
+  const [selectedQuotationId, setSelectedQuotationId] = useState(returnTo);
   const isMobile = useMediaQuery('(max-width: 768px)');
   const [sidebarOpen, setSidebarOpen] = useState(!isMobile);
 

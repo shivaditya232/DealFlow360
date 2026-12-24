@@ -1921,6 +1921,9 @@ async function main() {
         await prisma.auditLog.create({ data: log });
     }
 
+    // Software and services have no stock rows and nothing to ship.
+    await prisma.product.updateMany({ where: { stockLevels: { none: {} } }, data: { isPhysical: false } });
+
     // =========================================================================
     // SUMMARY CREDENTIALS & DEMO FLOW TABLE
     // =========================================================================

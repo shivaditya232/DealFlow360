@@ -1,9 +1,8 @@
-import React from 'react';
-import { NavLink, Outlet } from 'react-router-dom';
-import { LayoutDashboard, FileText, ShieldCheck, Activity, BarChart3, Settings, Package, Users, LogOut } from 'lucide-react';
-import ThemeToggle from '../ui/ThemeToggle';
+import React, { useEffect, useState } from 'react';
+import { NavLink, Outlet, useLocation } from 'react-router-dom';
+import { LayoutDashboard, FileText, ShieldCheck, Activity, BarChart3, Settings, Package, Users, LogOut, CreditCard, Menu, X } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
-import { APPROVALS_ROLES, PRODUCTS_ROLES, TEAM_ROLES } from '../../config/roleAccess';
+import { ADMIN_ROLES, APPROVALS_ROLES, BILLING_ROLES, PRODUCTS_ROLES, TEAM_ROLES } from '../../config/roleAccess';
 
 const NAV_ITEMS = [
   { to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
@@ -11,7 +10,8 @@ const NAV_ITEMS = [
   { to: '/approvals', label: 'Approvals', icon: ShieldCheck, roles: APPROVALS_ROLES },
   { to: '/deal-health', label: 'Deal Health', icon: Activity },
   { to: '/reports', label: 'Reports', icon: BarChart3, roles: APPROVALS_ROLES },
-  { to: '/admin', label: 'Admin & Stock', icon: Settings, roles: ['ADMIN'] },
+  { to: '/billing', label: 'Billing', icon: CreditCard, roles: BILLING_ROLES },
+  { to: '/admin', label: 'Admin & Stock', icon: Settings, roles: ADMIN_ROLES },
   { to: '/products', label: 'Products', icon: Package, roles: PRODUCTS_ROLES },
   { to: '/team', label: 'Team', icon: Users, roles: TEAM_ROLES },
 ];
@@ -29,11 +29,23 @@ export default function AppShell() {
   const { user, logout } = useAuth();
   const role = user?.role;
 
+  // Below 960px the sidebar is a drawer opened from the bar at the top.
+  const [menuOpen, setMenuOpen] = useState(false);
+  const { pathname } = useLocation();
+  useEffect(() => { setMenuOpen(false); }, [pathname]);
+  useEffect(() => {
+    if (!menuOpen) return undefined;
+    const onKey = (e) => e.key === 'Escape' && setMenuOpen(false);
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [menuOpen]);
+
   const visibleItems = NAV_ITEMS.filter((item) => !item.roles || item.roles.includes(role));
 
   return (
     <div className="df-app">
-      <aside className="df-sidebar">
+      {menuOpen && <div className="df-sidebar-backdrop" onClick={() => setMenuOpen(false)} />}
+      <aside id="df-sidebar" className={`df-sidebar${menuOpen ? ' open' : ''}`}>
         <div className="df-sidebar-brand">
           <div className="df-sidebar-brand-mark">D</div>
           <div className="df-sidebar-brand-text">DealFlow360</div>
@@ -44,6 +56,7 @@ export default function AppShell() {
             <NavLink
               key={to}
               to={to}
+              onClick={() => setMenuOpen(false)}
               className={({ isActive }) => `df-nav-item${isActive ? ' active' : ''}`}
             >
               <Icon size={17} strokeWidth={2} />
@@ -67,6 +80,19 @@ export default function AppShell() {
       </aside>
 
       <div className="df-main">
+        <div className="df-mobile-bar">
+          <button
+            type="button"
+            className="df-icon-btn"
+            onClick={() => setMenuOpen((o) => !o)}
+            aria-label={menuOpen ? 'Close menu' : 'Open menu'}
+            aria-expanded={menuOpen}
+            aria-controls="df-sidebar"
+          >
+            {menuOpen ? <X size={17} /> : <Menu size={17} />}
+          </button>
+          <span className="df-sidebar-brand-text">DealFlow360</span>
+        </div>
         <Outlet />
       </div>
     </div>

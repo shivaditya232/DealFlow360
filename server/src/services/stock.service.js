@@ -1,190 +1,163 @@
 import prisma from "../config/prisma.js";
+import { httpError } from "../utils/httpError.js";
 import { logAction } from "./audit.service.js";
 import { broadcast } from "../sockets/index.js";
 
 /**
- * Adds stock to a warehouse+product StockLevel (creating it if it doesn't exist),
- * then immediately runs the backorder consolidation check — oldest backorders served first.
- *
- * @param {string} companyId
- * @param {{ warehouseId: string, productId: string, quantity: number }} params
+ * Adds stock for a product at a specific warehouse, then ships any open backorders
+ * for that product from it, oldest first.
  */
 export async function addStock(companyId, { warehouseId, productId, quantity }) {
-  // Validate the warehouse belongs to this company
-  const warehouse = await prisma.warehouse.findFirst({
-    where: { id: warehouseId, companyId },
-  });
-  if (!warehouse) {
-    const { httpError } = await import("../utils/httpError.js");
-    throw httpError(404, "Warehouse not found");
+  const [warehouse, product] = await Promise.all([
+    prisma.warehouse.findFirst({ where: { id: warehouseId, companyId } }),
+    prisma.product.findFirst({ where: { id: productId, companyId } }),
+  ]);
+  if (!warehouse) throw httpError(404, "Warehouse not found");
+  if (!product) throw httpError(404, "Product not found");
+
+  const { stockLevelId, shipped } = await prisma.$transaction(async (tx) => {
+    // The upsert locks this stock row until the transaction ends.
+    const stockLevel = await tx.stockLevel.upsert({
+      where: { warehouseId_productId: { warehouseId, productId } },
+      create: { warehouseId, productId, companyId, quantityAvailable: quantity, replenishmentThreshold: 10 },
+      update: { quantityAvailable: { increment: quantity } },
+    });
+    // Something you keep in a warehouse has to be shipped.
+    if (!product.isPhysical) {
+      await tx.product.update({ where: { id: productId }, data: { isPhysical: true } });
+    }
+    await tx.auditLog.create({
+      data: {
+        companyId,
+        entityType: "StockLevel",
+        entityId: stockLevel.id,
+        action: "STOCK_ADDED",
+        metadata: { warehouseId, productId, quantityAdded: quantity, newTotal: stockLevel.quantityAvailable },
+      },
+    });
+    return { stockLevelId: stockLevel.id, shipped: await shipBackorders(tx, companyId, stockLevel) };
+  }, { timeout: 15000 });
+
+  for (const s of shipped) {
+    broadcast(s.quotationId, { event: "BACKORDER_FULFILLED", splitId: s.splitId, quantityFulfilled: s.quantity });
+  }
+  for (const quotationId of new Set(shipped.map((s) => s.quotationId))) {
+    await checkAndMarkFulfilled(companyId, quotationId);
   }
 
-  // Upsert the StockLevel row
-  const stockLevel = await prisma.stockLevel.upsert({
-    where: { warehouseId_productId: { warehouseId, productId } },
-    create: {
-      warehouseId,
-      productId,
-      companyId,
-      quantityAvailable: quantity,
-      quantityReserved: 0,
-      replenishmentThreshold: 10,
-    },
-    update: {
-      quantityAvailable: { increment: quantity },
-    },
-  });
-
-  await logAction({
-    companyId,
-    entityType: "StockLevel",
-    entityId: stockLevel.id,
-    action: "STOCK_ADDED",
-    metadata: { warehouseId, productId, quantityAdded: quantity, newTotal: stockLevel.quantityAvailable },
-  });
-
-  // ── Backorder consolidation ────────────────────────────────────────────────
-  await consolidateBackorders(companyId, productId, stockLevel);
-
-  // Re-fetch for accurate return value
-  return prisma.stockLevel.findUnique({ where: { id: stockLevel.id } });
+  return prisma.stockLevel.findUnique({ where: { id: stockLevelId } });
 }
 
 /**
- * Processes all open backorder splits for a given product, oldest first.
- * Consumes newly arrived stock to resolve backordered FulfillmentSplits.
+ * Ships open backorders for a product out of one stock row.
  *
- * - Full resolution: sets fulfilledAt=now, isBackorder=false on the split row
- * - Partial resolution: reduces quantityFulfilled on the split, creates a NEW
- *   split row for the still-outstanding remainder (still isBackorder=true)
- * - When every split for a quotation has fulfilledAt set → Quotation becomes FULFILLED
+ * - Enough stock: the backorder row itself becomes a shipped row, now pointing at
+ *   the warehouse it really shipped from.
+ * - Not enough: a new shipped row is added for the part that can go, and the
+ *   original row stays open for the rest, keeping its place in the queue.
  */
-async function consolidateBackorders(companyId, productId, stockLevel) {
-  const backorders = await prisma.fulfillmentSplit.findMany({
+async function shipBackorders(tx, companyId, stockLevel) {
+  const backorders = await tx.fulfillmentSplit.findMany({
     where: {
       isBackorder: true,
       fulfilledAt: null,
-      stockLevel: { productId },
+      quotationLine: { productId: stockLevel.productId, quotation: { companyId } },
     },
-    include: {
-      quotationLine: {
-        include: { quotation: { select: { id: true, companyId: true } } },
-      },
-    },
-    orderBy: { id: "asc" }, // FIFO — oldest backorder served first
+    include: { quotationLine: { select: { quotationId: true } } },
+    orderBy: { id: "asc" }, // oldest backorder first
   });
 
-  let remainingNewStock =
-    stockLevel.quantityAvailable - stockLevel.quantityReserved;
+  const { warehouseId, id: stockLevelId } = stockLevel;
+  let sellable = stockLevel.quantityAvailable - stockLevel.quantityReserved;
+  const now = new Date();
+  const shipped = [];
 
   for (const split of backorders) {
-    if (remainingNewStock <= 0) break;
-    if (split.quotationLine.quotation.companyId !== companyId) continue;
+    if (sellable <= 0) break;
+    const owed = split.quantityFulfilled; // on a backorder row this is the outstanding qty
+    const quantity = Math.min(owed, sellable);
+    const { quotationId } = split.quotationLine;
 
-    const owed = split.quantityFulfilled; // this split row holds the outstanding qty
-    const canFulfill = Math.min(owed, remainingNewStock);
-    const now = new Date();
-    const quotationId = split.quotationLine.quotation.id;
-
-    await prisma.$transaction(async (tx) => {
-      if (canFulfill >= owed) {
-        // Full resolution — mark split as fulfilled
-        await tx.fulfillmentSplit.update({
-          where: { id: split.id },
-          data: { fulfilledAt: now, isBackorder: false },
-        });
-      } else {
-        // Partial resolution — reduce this split, create remainder split
-        await tx.fulfillmentSplit.update({
-          where: { id: split.id },
-          data: { quantityFulfilled: canFulfill, fulfilledAt: now, isBackorder: false },
-        });
-        await tx.fulfillmentSplit.create({
-          data: {
-            quotationLineId: split.quotationLineId,
-            warehouseId: split.warehouseId,
-            stockLevelId: split.stockLevelId,
-            quantityFulfilled: owed - canFulfill,
-            isBackorder: true,
-            fulfilledAt: null,
-          },
-        });
-      }
-
-      // Decrement stock
-      await tx.stockLevel.update({
-        where: { id: stockLevel.id },
-        data: { quantityAvailable: { decrement: canFulfill } },
-      });
+    // Conditional on the outstanding quantity we just read: a restock of another
+    // warehouse may be working through the same queue.
+    const { count } = await tx.fulfillmentSplit.updateMany({
+      where: { id: split.id, isBackorder: true, quantityFulfilled: owed },
+      data:
+        quantity === owed
+          ? { isBackorder: false, fulfilledAt: now, warehouseId, stockLevelId }
+          : { quantityFulfilled: owed - quantity },
     });
+    if (count === 0) continue;
 
-    remainingNewStock -= canFulfill;
+    let splitId = split.id;
+    if (quantity < owed) {
+      const part = await tx.fulfillmentSplit.create({
+        data: {
+          quotationLineId: split.quotationLineId,
+          warehouseId,
+          stockLevelId,
+          quantityFulfilled: quantity,
+          isBackorder: false,
+          fulfilledAt: now,
+        },
+      });
+      splitId = part.id;
+    }
 
-    await logAction({
-      companyId,
-      entityType: "FulfillmentSplit",
-      entityId: split.id,
-      action: "BACKORDER_FULFILLED",
-      metadata: {
-        quotationId,
-        productId,
-        quantityFulfilled: canFulfill,
-        warehouseId: split.warehouseId,
+    await tx.stockLevel.update({
+      where: { id: stockLevelId },
+      data: { quantityAvailable: { decrement: quantity } },
+    });
+    await tx.auditLog.create({
+      data: {
+        companyId,
+        entityType: "FulfillmentSplit",
+        entityId: splitId,
+        action: "BACKORDER_FULFILLED",
+        metadata: { quotationId, productId: stockLevel.productId, quantityFulfilled: quantity, warehouseId },
       },
     });
 
-    broadcast(quotationId, {
-      event: "BACKORDER_FULFILLED",
-      quotationId,
-      splitId: split.id,
-      quantityFulfilled: canFulfill,
-    });
-
-    // Check if this quotation is now fully fulfilled
-    await checkAndMarkFulfilled(companyId, quotationId);
+    sellable -= quantity;
+    shipped.push({ quotationId, splitId, quantity });
   }
+  return shipped;
 }
 
 /**
- * If every FulfillmentSplit for every line of the quotation has fulfilledAt set,
- * transition the Quotation to FULFILLED.
- *
- * Exported so fulfillment.service.js can also call this right after the
- * initial confirm-time split creation (triggerFulfillment) — this used to
- * ONLY ever be called from consolidateBackorders below, so a quotation that
- * was fully in stock from the start (never went through a backorder at all)
- * never got marked FULFILLED and stayed stuck on CONFIRMED forever. Guarded
- * against re-marking an already-FULFILLED quotation so calling it from two
- * different call sites can't double up the audit log / broadcast.
+ * Marks a CONFIRMED quotation FULFILLED once every physical line has actually
+ * shipped in full. Counting shipped units (rather than "no open backorders") means
+ * a line that was never processed can't pass as delivered.
  */
 export async function checkAndMarkFulfilled(companyId, quotationId, triggeredBy = "SYSTEM:BACKORDER_CONSOLIDATION") {
-  const quotation = await prisma.quotation.findUnique({
-    where: { id: quotationId },
-    select: { status: true },
-  });
-  if (!quotation || quotation.status === "FULFILLED") return;
-
-  const openSplits = await prisma.fulfillmentSplit.count({
-    where: {
-      quotationLine: { quotationId },
-      fulfilledAt: null,
+  const lines = await prisma.quotationLine.findMany({
+    where: { quotationId },
+    select: {
+      quantity: true,
+      product: { select: { isPhysical: true } },
+      fulfillmentSplits: { where: { fulfilledAt: { not: null } }, select: { quantityFulfilled: true } },
     },
   });
+  const allShipped = lines.every(
+    (l) =>
+      !l.product.isPhysical ||
+      l.fulfillmentSplits.reduce((sum, s) => sum + s.quantityFulfilled, 0) >= l.quantity
+  );
+  if (!allShipped) return;
 
-  if (openSplits === 0) {
-    await prisma.quotation.update({
-      where: { id: quotationId },
-      data: { status: "FULFILLED", lastActivityAt: new Date() },
-    });
+  // Conditional, so calling this from two places can't log or announce it twice.
+  const { count } = await prisma.quotation.updateMany({
+    where: { id: quotationId, status: "CONFIRMED" },
+    data: { status: "FULFILLED", lastActivityAt: new Date() },
+  });
+  if (count === 0) return;
 
-    await logAction({
-      companyId,
-      entityType: "Quotation",
-      entityId: quotationId,
-      action: "FULFILLED",
-      metadata: { triggeredBy },
-    });
-
-    broadcast(quotationId, { event: "QUOTATION_FULFILLED", quotationId });
-  }
+  await logAction({
+    companyId,
+    entityType: "Quotation",
+    entityId: quotationId,
+    action: "FULFILLED",
+    metadata: { triggeredBy },
+  });
+  broadcast(quotationId, { event: "QUOTATION_FULFILLED" });
 }

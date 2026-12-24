@@ -34,7 +34,7 @@ export async function updateDiscountLimits(companyId, { tiers, categoryLimits, a
   await prisma.$transaction(async (tx) => {
     // Tiers are a fixed set (BRONZE/SILVER/GOLD) — upsert in place so a
     // partial submit never deletes a tier's ceiling out from under the risk
-    // calculator (which treats a missing DiscountTier row as a 0% ceiling).
+    // calculator (which treats a missing DiscountTier row as no ceiling).
     for (const t of tiers) {
       await tx.discountTier.upsert({
         where: { companyId_tier: { companyId, tier: t.tier } },

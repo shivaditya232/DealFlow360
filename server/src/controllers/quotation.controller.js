@@ -124,3 +124,31 @@ export async function submit(req, res, next) {
     next(err);
   }
 }
+
+export async function reopen(req, res, next) {
+  try {
+    const result = await quotationService.reopenQuotation({
+      companyId: req.auth.companyId,
+      quotationId: req.params.id,
+      userId: req.auth.sub,
+      role: req.auth.role,
+    });
+    res.json(result);
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function cancel(req, res, next) {
+  try {
+    const result = await quotationService.cancelQuotation({
+      companyId: req.auth.companyId,
+      quotationId: req.params.id,
+      userId: req.auth.sub,
+      role: req.auth.role,
+    });
+    res.json(result);
+  } catch (err) {
+    next(err);
+  }
+}

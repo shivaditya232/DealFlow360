@@ -1,5 +1,5 @@
 import { Router } from "express";
-import { authenticate } from "../middleware/auth.middleware.js";
+import { authenticate, requireCustomer, requireInternal } from "../middleware/auth.middleware.js";
 import {
   listQuotations,
   getQuotation,
@@ -18,6 +18,13 @@ const router = Router();
 
 // All portal routes require a valid JWT
 router.use(authenticate);
+
+// ── Rep: respond to a customer proposal ──────────────────────────────────────
+// POST /api/portal/proposals/:proposalId/respond  (ACCEPT | REJECT | COUNTER)
+router.post("/proposals/:proposalId/respond", requireInternal, repRespondToProposal);
+
+// Everything below belongs to the logged-in customer.
+router.use(requireCustomer);
 
 // ── Profile ───────────────────────────────────────────────────────────────────
 // GET /api/portal/profile  → name, email, tier, reliabilityScore, lastScoreChange
@@ -51,9 +58,5 @@ router.post("/proposals/:proposalId/accept", customerAcceptProposal);
 // ── Customer: reject the rep's counter-offer outright (no counter attached) ──
 // POST /api/portal/proposals/:proposalId/reject
 router.post("/proposals/:proposalId/reject", rejectProposal);
-
-// ── Rep: respond to a customer proposal ──────────────────────────────────────
-// POST /api/portal/proposals/:proposalId/respond  (ACCEPT | REJECT | COUNTER)
-router.post("/proposals/:proposalId/respond", repRespondToProposal);
 
 export default router;

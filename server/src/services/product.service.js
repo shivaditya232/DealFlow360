@@ -1,5 +1,6 @@
 import prisma from "../config/prisma.js";
 import { httpError } from "../utils/httpError.js";
+import { isForeignKeyError } from "../utils/prismaError.util.js";
 
 export async function listProducts(companyId) {
   return prisma.product.findMany({
@@ -31,6 +32,7 @@ export async function createProduct(companyId, data) {
         taxRate: data.taxRate,
         marginPercent: data.marginPercent,
         description: data.description ?? null,
+        isPhysical: data.isPhysical,
       },
     });
 
@@ -88,7 +90,7 @@ export async function deleteProduct(companyId, productId) {
   try {
     await prisma.product.delete({ where: { id: productId } });
   } catch (err) {
-    if (err.code === "P2003" || err.code === "P2014") {
+    if (isForeignKeyError(err)) {
       throw httpError(
         409,
         "Can't delete this product — it's already used in one or more quotations, stock records, or subscription plans. Edit it instead, or remove those references first."

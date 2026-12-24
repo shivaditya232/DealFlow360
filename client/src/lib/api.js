@@ -43,7 +43,8 @@ api.interceptors.response.use(
 
     if (err.response?.status === 401) {
       clearAuth();
-      if (window.location.pathname !== '/login') {
+      // On these pages a 401 is the answer to what was just typed; stay and show it.
+      if (!['/login', '/signup'].includes(window.location.pathname)) {
         window.location.href = '/login';
       }
     }

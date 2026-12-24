@@ -14,6 +14,8 @@ router.patch("/:id/lines/:lineId", requireInternal, quotationController.updateLi
 router.delete("/:id/lines/:lineId", requireInternal, quotationController.deleteLine);
 router.get("/:id/upsell-suggestions", requireInternal, quotationController.upsellSuggestions);
 router.post("/:id/submit", requireInternal, quotationController.submit);
+router.post("/:id/reopen", requireInternal, quotationController.reopen);
+router.post("/:id/cancel", requireInternal, quotationController.cancel);
 
 // Negotiation/chat proposals live under the friend's portal module
 // (POST/GET /api/portal/quotations/:id/proposals, /api/portal/proposals/:id/respond)

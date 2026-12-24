@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import Modal from '../../components/ui/Modal';
 import Input from '../../components/ui/Input';
+import Checkbox from '../../components/ui/Checkbox';
 import Button from '../../components/ui/Button';
 import productService from '../../services/product.service';
 
@@ -12,6 +13,7 @@ const toFormState = (product) => ({
   taxRate: product?.taxRate ?? '',
   marginPercent: product?.marginPercent ?? '',
   description: product?.description ?? '',
+  isPhysical: product?.isPhysical ?? true,
 });
 
 // Edit-in-place for the catalog fields NewProductModal creates with — name,
@@ -28,7 +30,10 @@ export default function EditProductModal({ open, product, onClose, onUpdated }) 
     setError(null);
   }, [open, product]);
 
-  const set = (field) => (e) => setForm((s) => ({ ...s, [field]: e.target.value }));
+  const set = (field) => (e) => {
+    const value = e.target.type === 'checkbox' ? e.target.checked : e.target.value;
+    setForm((s) => ({ ...s, [field]: value }));
+  };
 
   const submit = async (e) => {
     e.preventDefault();
@@ -48,6 +53,7 @@ export default function EditProductModal({ open, product, onClose, onUpdated }) 
         taxRate: form.taxRate === '' ? 0 : Number(form.taxRate),
         marginPercent: form.marginPercent === '' ? 0 : Number(form.marginPercent),
         description: form.description.trim() || null,
+        isPhysical: form.isPhysical,
       });
       onUpdated(updated);
     } catch (err) {
@@ -76,6 +82,11 @@ export default function EditProductModal({ open, product, onClose, onUpdated }) 
         </div>
 
         <Input label="Description" value={form.description} onChange={set('description')} placeholder="Optional" />
+
+        <Checkbox name="isPhysical" label="Physical item that ships from a warehouse" checked={form.isPhysical} onChange={set('isPhysical')} />
+        <p className="df-text-sm df-text-muted" style={{ margin: '4px 0 12px' }}>
+          Leave unticked for services, licences and subscriptions: they need no stock.
+        </p>
 
         <Button type="submit" variant="primary" fullWidth loading={submitting} className="df-mt-8">
           Save Changes

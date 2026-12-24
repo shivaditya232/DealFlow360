@@ -37,14 +37,16 @@ export async function computeBlendedRiskScore(companyId, quotationId, customerTi
     db.categoryDiscountLimit.findMany({ where: { companyId } }),
   ]);
 
-  const tierLimitPct = discountTier ? Number(discountTier.maxDiscountPercent) : 0;
+  // No limit configured means no ceiling from that side, the same rule used for
+  // the limits shown on each line (quotation.service.js priceLine).
+  const tierLimitPct = discountTier ? Number(discountTier.maxDiscountPercent) : 100;
   const categoryLimitMap = Object.fromEntries(
     categoryLimits.map((c) => [c.category, Number(c.maxDiscountPercent)])
   );
 
   let score = 0;
   for (const line of lines) {
-    const categoryLimitPct = categoryLimitMap[line.product.category] ?? 0;
+    const categoryLimitPct = categoryLimitMap[line.product.category] ?? 100;
     const effectiveLimit = Math.min(tierLimitPct, categoryLimitPct);
     const askedDiscount = Number(line.discountPercent);
     // MAX(0, ...) clamp ensures compliant lines contribute exactly 0, never negative

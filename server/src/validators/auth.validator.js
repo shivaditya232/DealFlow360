@@ -1,12 +1,17 @@
 import { z } from "zod";
+import { verifyOtpSchema } from "./otp.validator.js";
+
+// Always stored and looked up in lowercase, like the OTP flow does.
+export const emailSchema = z.string().trim().toLowerCase().email("Enter a valid email address");
+const slugSchema = z.string().trim().toLowerCase().min(1, "companySlug is required");
 
 const USER_ROLES = ["SALES_REP", "MANAGER", "FINANCE", "ADMIN"];
 
 export const signupSchema = z
   .object({
-    companySlug: z.string().min(1, "companySlug is required"),
+    companySlug: slugSchema,
     accountType: z.enum(["INTERNAL", "CUSTOMER"]),
-    email: z.string().email(),
+    email: emailSchema,
     password: z.string().min(8, "Password must be at least 8 characters"),
     name: z.string().min(1),
     // required only for INTERNAL accounts — which internal role this user is
@@ -23,9 +28,18 @@ export const signupSchema = z
   });
 
 export const loginSchema = z.object({
-  companySlug: z.string().min(1, "companySlug is required"),
-  email: z.string().email(),
+  companySlug: slugSchema,
+  email: emailSchema,
   password: z.string().min(1, "password is required"),
+});
+
+export const otpLoginSchema = verifyOtpSchema.extend({
+  companySlug: z.string().trim().toLowerCase().optional(),
+});
+
+export const resetPasswordSchema = verifyOtpSchema.extend({
+  companySlug: slugSchema,
+  password: z.string().min(8, "Password must be at least 8 characters"),
 });
 
 // Admin directly creating a MANAGER/FINANCE/SALES_REP/ADMIN teammate in
@@ -36,7 +50,7 @@ export const loginSchema = z.object({
 // this bypasses the self-registration FORM, not identity verification.
 export const createTeamMemberSchema = z.object({
   name: z.string().min(1),
-  email: z.string().email(),
+  email: emailSchema,
   password: z.string().min(8, "Password must be at least 8 characters"),
   role: z.enum(USER_ROLES),
 });
@@ -48,6 +62,7 @@ export const updateTeamMemberSchema = z
   .object({
     name: z.string().min(1).optional(),
     role: z.enum(USER_ROLES).optional(),
+    isActive: z.boolean().optional(), // true = approve a signup or restore access
   })
   .refine((data) => Object.keys(data).length > 0, {
     message: "Provide at least one field to update",

@@ -10,6 +10,8 @@ import approvalService from '../../services/approval.service';
 import { useAuth } from '../../context/AuthContext';
 import configService from '../../services/config.service';
 import { resolveRiskLabel, RISK_COLORS } from '../../utils/risk';
+import { statusLabel, statusVariant } from '../../utils/quotation';
+import useQuotationSocket from '../../hooks/useQuotationSocket';
 
 const RISK_VARIANT = { LOW: 'success', MEDIUM: 'warning', HIGH: 'danger' };
 
@@ -36,6 +38,7 @@ export default function ApprovalDetail() {
   }, [id]);
 
   useEffect(load, [load]);
+  useQuotationSocket(id, load);
   useEffect(() => { configService.getDiscountLimits().then(setLimits).catch(() => {}); }, []);
 
   const risk = detail && limits ? resolveRiskLabel(detail.blendedRiskScore, limits.approvalChainRules) : null;
@@ -49,6 +52,8 @@ export default function ApprovalDetail() {
   // buttons shouldn't even appear for a role that can't act on this step.
   // ADMIN keeps the same cross-role access it already has server-side.
   const canActOnPendingStep = pendingStep && (role === 'ADMIN' || pendingStep.approverRole === role);
+
+  const confirmed = ['CONFIRMED', 'FULFILLED'].includes(detail?.status);
 
   const act = async (action) => {
     if ((action === 'REJECT' || action === 'RETURN') && reasonFor !== action) {
@@ -81,7 +86,7 @@ export default function ApprovalDetail() {
           </span>
         }
         subtitle={detail ? `Quotation ${detail.id.slice(0, 8)} · ${detail.customer.tier} tier` : undefined}
-        actions={detail && <Badge variant={{ PENDING_APPROVAL: 'warning', APPROVED: 'success', REJECTED: 'danger' }[detail.status] || 'neutral'} dot>{detail.status.replace('_', ' ')}</Badge>}
+        actions={detail && <Badge variant={statusVariant(detail.status)} dot>{statusLabel(detail.status)}</Badge>}
       />
 
       <div className="df-page">
@@ -90,7 +95,7 @@ export default function ApprovalDetail() {
         {!detail ? (
           <Card><Skeleton height={260} /></Card>
         ) : (
-          <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 20, alignItems: 'start' }}>
+          <div className="df-split">
             <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
               <Card>
                 <div className="df-card-title df-mt-8" style={{ marginBottom: 14 }}>Approval Chain</div>
@@ -110,8 +115,8 @@ export default function ApprovalDetail() {
                   ))}
                   <div className="df-stepper-line" />
                   <div className="df-stepper-node">
-                    <div className={`df-stepper-dot ${detail.status === 'CONFIRMED' ? 'done' : ''}`}>
-                      {detail.status === 'CONFIRMED' ? <Check size={13} /> : '•'}
+                    <div className={`df-stepper-dot ${confirmed ? 'done' : ''}`}>
+                      {confirmed ? <Check size={13} /> : '•'}
                     </div>
                     <div className="df-stepper-label">Confirmed</div>
                   </div>
@@ -167,7 +172,7 @@ export default function ApprovalDetail() {
               </Card>
             </div>
 
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 20, position: 'sticky', top: 88 }}>
+            <div className="df-split-side" style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
               <Card style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
                 {risk && (
                   <>
