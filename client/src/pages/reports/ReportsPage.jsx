@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { 
   FileSpreadsheet, 
   FileText, 
@@ -18,6 +18,7 @@ import Skeleton from '../../components/ui/Skeleton';
 import EmptyState from '../../components/ui/EmptyState';
 import Button from '../../components/ui/Button';
 import reportService from '../../services/report.service';
+import { statusLabel, statusVariant } from '../../utils/quotation';
 
 const STATUS_OPTIONS = [
   { value: '', label: 'All Statuses' },
@@ -28,6 +29,7 @@ const STATUS_OPTIONS = [
   { value: 'CONFIRMED', label: 'Confirmed' },
   { value: 'REJECTED', label: 'Rejected' },
   { value: 'FULFILLED', label: 'Fulfilled' },
+  { value: 'CANCELLED', label: 'Cancelled' },
 ];
 
 export default function ReportsPage() {
@@ -45,21 +47,26 @@ export default function ReportsPage() {
   const [error, setError] = useState(null);
   const [expandedRows, setExpandedRows] = useState({});
 
+  // Only the newest request may update the table; slower, older answers are dropped.
+  const latestRequest = useRef(0);
   const loadReport = useCallback(async () => {
+    const request = ++latestRequest.current;
     setLoading(true);
     setError(null);
     try {
       const result = await reportService.getReportData(filters);
-      setData(result || []);
+      if (request === latestRequest.current) setData(result || []);
     } catch (err) {
-      setError(err.response?.data?.error || err.friendlyMessage || 'Could not load report data.');
+      if (request === latestRequest.current) setError(err.friendlyMessage || 'Could not load report data.');
     } finally {
-      setLoading(false);
+      if (request === latestRequest.current) setLoading(false);
     }
   }, [filters]);
 
+  // Wait for a pause in typing before asking the server.
   useEffect(() => {
-    loadReport();
+    const timer = setTimeout(loadReport, 300);
+    return () => clearTimeout(timer);
   }, [loadReport]);
 
   const handleFilterChange = (e) => {
@@ -259,16 +266,8 @@ export default function ReportsPage() {
                             #{q.id.slice(-8).toUpperCase()}
                           </td>
                           <td>
-                            <Badge variant={{
-                              DRAFT: 'neutral',
-                              PENDING_APPROVAL: 'warning',
-                              APPROVED: 'success',
-                              NEGOTIATING: 'violet',
-                              CONFIRMED: 'primary',
-                              FULFILLED: 'success',
-                              REJECTED: 'danger',
-                            }[q.status] || 'neutral'} dot>
-                              {q.status}
+                            <Badge variant={statusVariant(q.status)} dot>
+                              {statusLabel(q.status)}
                             </Badge>
                           </td>
                           <td style={{ fontWeight: 600 }}>{q.customerName}</td>

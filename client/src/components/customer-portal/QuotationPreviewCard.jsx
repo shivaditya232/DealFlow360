@@ -6,7 +6,7 @@ import QuotationStatusBadge from './QuotationStatusBadge';
  * QuotationPreviewCard
  *
  * Props reflect the shape returned by the portal.service listPortalQuotations:
- *   id, status, blendedRiskScore, createdAt, updatedAt,
+ *   id, status, createdAt, updatedAt,
  *   expiresAt, confirmationDeadline, lastActivityAt,
  *   lineCount, orderTotal
  *

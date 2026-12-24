@@ -2,10 +2,13 @@ import { z } from "zod";
 
 const tierEnum = z.enum(["BRONZE", "SILVER", "GOLD"]);
 
+// Largest value the Decimal(5,2) columns can hold.
+const MAX_SCORE = 999.99;
+
 const ruleSchema = z
   .object({
-    minDiscountPercent: z.number().min(0),
-    maxDiscountPercent: z.number().min(0),
+    minDiscountPercent: z.number().min(0).max(MAX_SCORE, `Risk scores go up to ${MAX_SCORE}`),
+    maxDiscountPercent: z.number().min(0).max(MAX_SCORE, `Risk scores go up to ${MAX_SCORE}`),
     requiresManager: z.boolean().default(true),
     requiresFinance: z.boolean().default(false),
     priority: z.number().int().default(0),
@@ -32,9 +35,11 @@ export const updateDiscountLimitsSchema = z.object({
     .min(1),
   categoryLimits: z.array(
     z.object({
-      category: z.string().min(1),
+      category: z.string().trim().min(1, "Category is required"),
       maxDiscountPercent: z.number().min(0).max(100),
     })
-  ),
+  ).refine((rows) => new Set(rows.map((r) => r.category.toLowerCase())).size === rows.length, {
+    message: "Each category can only have one limit",
+  }),
   approvalChainRules: z.array(ruleSchema),
 });

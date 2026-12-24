@@ -1,3 +1,4 @@
+import config from "../config/index.js";
 import redis from "../config/redis.js";
 import { httpError } from "../utils/httpError.js";
 import crypto from "crypto";
@@ -79,6 +80,12 @@ export async function requestOtp(email) {
   try {
     await sendOtpEmail(email, otp);
   } catch (err) {
+    // Codes are credentials: only ever print them on a developer's machine.
+    if (!config.isDev) {
+      console.error(`[otp] Email delivery failed: ${err.message}`);
+      await redis.del(otpKey(email));
+      throw httpError(503, "We couldn't send the email right now. Please try again in a few minutes.");
+    }
     emailSent = false;
     console.warn(
       `[otp] Email delivery failed for ${email} — falling back to console.

@@ -1,6 +1,8 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import authService from '../services/auth.service';
 import authStorage from '../utils/authStorage';
+import { disconnectSocket } from '../lib/socket';
+import { INTERNAL_ROLES } from '../config/roleAccess';
 
 const AuthContext = createContext(null);
 
@@ -28,88 +30,44 @@ export function AuthProvider({ children }) {
     setIsLoading(false);
   }, []);
 
-  /**
-   * Login handler
-   */
-  const login = useCallback(async ({ companySlug, email, password, rememberMe = false }) => {
-    const data = await authService.login({ companySlug, email, password });
-
-    const determinedAccountType = data.user ? 'INTERNAL' : data.customer ? 'CUSTOMER' : null;
-
-    authStorage.setAuth({
+  // Stores a session for this tab. The live-update socket authenticates once, when
+  // it connects, so it has to be dropped or it would keep the previous account.
+  const startSession = useCallback((data) => {
+    const session = {
       token: data.token,
       user: data.user || null,
       customer: data.customer || null,
       landing: data.landing,
-      accountType: determinedAccountType,
-      rememberMe,
-    });
-
-    setToken(data.token);
-    setUser(data.user || null);
-    setCustomer(data.customer || null);
-    setAccountType(determinedAccountType);
-    setLanding(data.landing);
-
+      accountType: data.user ? 'INTERNAL' : data.customer ? 'CUSTOMER' : null,
+    };
+    disconnectSocket();
+    authStorage.setAuth(session);
+    setToken(session.token);
+    setUser(session.user);
+    setCustomer(session.customer);
+    setAccountType(session.accountType);
+    setLanding(session.landing);
     return data;
   }, []);
 
-  /**
-   * OTP Login handler
-   */
-  const otpLogin = useCallback(async ({ email, otp, companySlug, rememberMe = false }) => {
-    const data = await authService.otpLogin({ email, otp, companySlug });
+  const login = useCallback(
+    async (credentials) => startSession(await authService.login(credentials)),
+    [startSession]
+  );
 
-    const determinedAccountType = data.user ? 'INTERNAL' : data.customer ? 'CUSTOMER' : null;
+  const otpLogin = useCallback(
+    async (credentials) => startSession(await authService.otpLogin(credentials)),
+    [startSession]
+  );
 
-    authStorage.setAuth({
-      token: data.token,
-      user: data.user || null,
-      customer: data.customer || null,
-      landing: data.landing,
-      accountType: determinedAccountType,
-      rememberMe,
-    });
-
-    setToken(data.token);
-    setUser(data.user || null);
-    setCustomer(data.customer || null);
-    setAccountType(determinedAccountType);
-    setLanding(data.landing);
-
-    return data;
-  }, []);
-
-  /**
-   * Signup handler
-   */
+  // Joining an existing company returns no session until its Admin approves.
   const signup = useCallback(async (payload) => {
     const data = await authService.signup(payload);
+    return data.token ? startSession(data) : data;
+  }, [startSession]);
 
-    const determinedAccountType = data.user ? 'INTERNAL' : data.customer ? 'CUSTOMER' : payload.accountType;
-
-    authStorage.setAuth({
-      token: data.token,
-      user: data.user || null,
-      customer: data.customer || null,
-      landing: data.landing,
-      accountType: determinedAccountType,
-      rememberMe: true,
-    });
-
-    setToken(data.token);
-    setUser(data.user || null);
-    setCustomer(data.customer || null);
-    setAccountType(determinedAccountType);
-    setLanding(data.landing);
-
-    return data;
-  }, []);
-
-  /**
-   * Logout handler
-   */
   const logout = useCallback(() => {
+    disconnectSocket();
     authStorage.clearAuth();
     setToken(null);
     setUser(null);
@@ -118,6 +76,12 @@ export function AuthProvider({ children }) {
     setLanding(null);
   }, []);
 
+  // A stored session that is missing its account details can't be routed anywhere,
+  // so it counts as signed out instead of bouncing between guarded pages.
+  const isAuthenticated = Boolean(
+    token && (accountType === 'CUSTOMER' ? customer : INTERNAL_ROLES.includes(user?.role))
+  );
+
   const value = {
     user,
     customer,
@@ -125,7 +89,7 @@ export function AuthProvider({ children }) {
     accountType,
     role: user?.role || null,
     landing,
-    isAuthenticated: Boolean(token),
+    isAuthenticated,
     isLoading,
     login,
     otpLogin,

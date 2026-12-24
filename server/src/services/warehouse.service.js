@@ -1,5 +1,6 @@
 import prisma from "../config/prisma.js";
 import { httpError } from "../utils/httpError.js";
+import { isForeignKeyError } from "../utils/prismaError.util.js";
 
 // Warehouses were previously seed-only — the Admin config screen could view
 // stock levels inside a warehouse and add stock to one, but there was no
@@ -44,7 +45,7 @@ export async function deleteWarehouse(companyId, warehouseId) {
   try {
     await prisma.warehouse.delete({ where: { id: warehouseId } });
   } catch (err) {
-    if (err.code === "P2003" || err.code === "P2014") {
+    if (isForeignKeyError(err)) {
       throw httpError(
         409,
         "Can't delete this warehouse — it already has stock records or fulfillment history tied to it. Move or clear its stock first."

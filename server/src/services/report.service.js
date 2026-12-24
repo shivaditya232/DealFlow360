@@ -3,6 +3,13 @@ import PDFDocument from "pdfkit";
 import ExcelJS from "exceljs";
 import { computeLineTotal, roundMoney } from "../utils/pricing.util.js";
 
+// A bare date ("2026-12-24") means the whole of that day, not its first instant.
+function endOfRange(value) {
+  const end = new Date(value);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) end.setUTCHours(23, 59, 59, 999);
+  return end;
+}
+
 // ── Data query ────────────────────────────────────────────────────────────────
 
 /**
@@ -23,7 +30,7 @@ async function fetchReportData(companyId, role, userId, filters) {
       ? {
           createdAt: {
             ...(dateFrom ? { gte: new Date(dateFrom) } : {}),
-            ...(dateTo ? { lte: new Date(dateTo) } : {}),
+            ...(dateTo ? { lte: endOfRange(dateTo) } : {}),
           },
         }
       : {}),
@@ -43,7 +50,7 @@ async function fetchReportData(companyId, role, userId, filters) {
           ? {
               where: {
                 ...(productId ? { productId } : {}),
-                ...(category ? { product: { category } } : {}),
+                ...(category ? { product: { category: { contains: category, mode: "insensitive" } } } : {}),
               },
             }
           : {}),
@@ -125,22 +132,30 @@ export async function streamPdfReport(companyId, role, userId, filters, res) {
     status:  { x: 135, w: 80,  label: "Status" },
     customer:{ x: 220, w: 100, label: "Customer" },
     rep:     { x: 325, w: 90,  label: "Rep" },
-    total:   { x: 420, w: 70,  label: "Total (₹)" },
+    total:   { x: 420, w: 70,  label: "Total ($)" },
     date:    { x: 495, w: 65,  label: "Created" },
   };
 
   // Table header
-  const headerY = doc.y;
-  doc.rect(40, headerY, 520, 16).fill("#4f46e5");
-  doc.fillColor("#ffffff").fontSize(8).font("Helvetica-Bold");
-  for (const col of Object.values(cols)) {
-    doc.text(col.label, col.x, headerY + 4, { width: col.w, lineBreak: false });
-  }
-  doc.moveDown(1.2);
+  const drawTableHeader = () => {
+    const headerY = doc.y;
+    doc.rect(40, headerY, 520, 16).fill("#4f46e5");
+    doc.fillColor("#ffffff").fontSize(8).font("Helvetica-Bold");
+    for (const col of Object.values(cols)) {
+      doc.text(col.label, col.x, headerY + 4, { width: col.w, lineBreak: false });
+    }
+    doc.y = headerY + 20;
+  };
+  drawTableHeader();
 
   // Rows
   let rowIndex = 0;
   for (const q of data) {
+    // Break before a row, so a report never ends on an empty page
+    if (doc.y > 750) {
+      doc.addPage();
+      drawTableHeader();
+    }
     const y = doc.y;
 
     // Alternate row background
@@ -156,13 +171,8 @@ export async function streamPdfReport(companyId, role, userId, filters, res) {
     doc.text(q.orderTotal.toFixed(2), cols.total.x, y + 3, { width: cols.total.w, lineBreak: false });
     doc.text(new Date(q.createdAt).toLocaleDateString("en-IN"), cols.date.x, y + 3, { width: cols.date.w, lineBreak: false });
 
-    doc.moveDown(0.9);
+    doc.y = y + 18;
     rowIndex++;
-
-    // Page break check
-    if (doc.y > 750) {
-      doc.addPage();
-    }
   }
 
   doc.end();

@@ -1,4 +1,4 @@
-import { signupSchema, loginSchema, createTeamMemberSchema, updateTeamMemberSchema } from "../validators/auth.validator.js";
+import { signupSchema, loginSchema, otpLoginSchema, resetPasswordSchema, createTeamMemberSchema, updateTeamMemberSchema } from "../validators/auth.validator.js";
 import * as authService from "../services/auth.service.js";
 
 export async function signup(req, res, next) {
@@ -61,12 +61,16 @@ export async function login(req, res, next) {
 
 export async function otpLogin(req, res, next) {
   try {
-    const { email, otp, companySlug } = req.body;
-    if (!email || !otp) {
-      return res.status(400).json({ error: "Email and OTP are required" });
-    }
-    const result = await authService.otpLogin({ email: email.trim().toLowerCase(), otp: otp.trim(), companySlug: companySlug?.trim() });
+    const result = await authService.otpLogin(otpLoginSchema.parse(req.body));
     res.status(200).json(result);
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function resetPassword(req, res, next) {
+  try {
+    res.json(await authService.resetPassword(resetPasswordSchema.parse(req.body)));
   } catch (err) {
     next(err);
   }

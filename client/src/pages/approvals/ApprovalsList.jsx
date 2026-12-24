@@ -9,6 +9,7 @@ import EmptyState from '../../components/ui/EmptyState';
 import approvalService from '../../services/approval.service';
 import configService from '../../services/config.service';
 import { resolveRiskLabel } from '../../utils/risk';
+import useQuotationSocket from '../../hooks/useQuotationSocket';
 
 const RISK_VARIANT = { LOW: 'success', MEDIUM: 'warning', HIGH: 'danger' };
 
@@ -18,8 +19,14 @@ export default function ApprovalsList() {
   const [limits, setLimits] = useState(null);
   const [error, setError] = useState(null);
 
+  const load = () =>
+    approvalService.listPending()
+      .then((list) => { setSteps(list); setError(null); })
+      .catch(() => setError('Could not load approvals.'));
+
+  useQuotationSocket(null, load);
   useEffect(() => {
-    approvalService.listPending().then(setSteps).catch(() => setError('Could not load approvals.'));
+    load();
     configService.getDiscountLimits().then(setLimits).catch(() => {});
   }, []);
 

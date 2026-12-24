@@ -7,6 +7,7 @@ const router = Router();
 router.post("/signup", authController.signup);
 router.post("/login", authController.login);
 router.post("/otp-login", authController.otpLogin);
+router.post("/reset-password", authController.resetPassword);
 
 // Admin-only: create a MANAGER/FINANCE/SALES_REP/ADMIN teammate directly in
 // the Admin's own company (still requires the email to already be

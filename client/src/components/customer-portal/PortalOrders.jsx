@@ -4,19 +4,19 @@ import portalService from '../../services/portal.service';
 import PortalSectionHeader from './PortalSectionHeader';
 import PortalEmptyState from './PortalEmptyState';
 import Badge from '../ui/Badge';
-import { getSocket } from '../../lib/socket';
+import useQuotationSocket from '../../hooks/useQuotationSocket';
 
 export default function PortalOrders() {
   const [orders, setOrders] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
 
+  // `loading` starts true for the first load; live updates refetch behind the table.
   const loadOrders = useCallback(async () => {
-    setLoading(true);
-    setError(null);
     try {
       const data = await portalService.getOrders();
       setOrders(data || []);
+      setError(null);
     } catch (err) {
       setError(err.response?.data?.error || err.friendlyMessage || 'Failed to load order fulfillment history.');
     } finally {
@@ -28,24 +28,7 @@ export default function PortalOrders() {
     loadOrders();
   }, [loadOrders]);
 
-  // Live refresh — a backorder resolving (admin restocks) or a fresh
-  // confirm creating new splits used to only show up here after a manual
-  // reload, since this page never subscribed to anything.
-  useEffect(() => {
-    const socket = getSocket();
-    if (!socket.connected) socket.connect();
-    const ids = [...new Set(orders.map((o) => o.quotationId).filter(Boolean))];
-    const joinAll = () => { for (const id of ids) socket.emit('join', { quotationId: id }); };
-    const handleUpdate = () => loadOrders();
-    socket.on('connect', joinAll);
-    socket.on('quotation:update', handleUpdate);
-    if (socket.connected) joinAll();
-    return () => {
-      for (const id of ids) socket.emit('leave', { quotationId: id });
-      socket.off('connect', joinAll);
-      socket.off('quotation:update', handleUpdate);
-    };
-  }, [orders]);
+  useQuotationSocket(null, loadOrders);
 
   const shippedCount = orders.filter((o) => !o.isBackorder).length;
   const backorderCount = orders.filter((o) => o.isBackorder).length;
@@ -57,7 +40,7 @@ export default function PortalOrders() {
         subtitle="Track shipment and fulfillment status across all confirmed order lines."
         action={
           <button
-            onClick={loadOrders}
+            onClick={() => { setLoading(true); loadOrders(); }}
             title="Refresh"
             disabled={loading}
             style={{

@@ -1,4 +1,4 @@
-import api from './api';
+import api from '../lib/api';
 import { clearAuth } from '../utils/authStorage';
 
 /**
@@ -33,7 +33,8 @@ export const authService = {
    *   name: string,
    *   role?: 'SALES_REP' | 'MANAGER' | 'FINANCE' | 'ADMIN'
    * }} payload
-   * @returns {Promise<{ token: string, landing: string, user?: object, customer?: object }>}
+   * @returns {Promise<object>} a session, or { pendingApproval: true, message } with no
+   *   token when joining an existing company, until its Admin approves the account
    */
   signup: async (payload) => {
     const response = await api.post('/auth/signup', payload);
@@ -72,8 +73,14 @@ export const authService = {
   },
 
   /**
+   * Set a new password with a code from /otp/request.
+   * @param {{ companySlug: string, email: string, otp: string, password: string }} payload
+   */
+  resetPassword: async (payload) => (await api.post('/auth/reset-password', payload)).data,
+
+  /**
    * Admin-only: list this company's internal users (Team page).
-   * @returns {Promise<Array<{ id, name, email, role }>>}
+   * @returns {Promise<Array<{ id, name, email, role, isActive }>>}
    */
   listTeamMembers: async () => {
     const response = await api.get('/auth/team-members');
@@ -92,9 +99,9 @@ export const authService = {
   },
 
   /**
-   * Admin-only: edit a teammate's name/role.
+   * Admin-only: edit a teammate's name/role, or approve/deactivate the account.
    * @param {string} id
-   * @param {{ name?: string, role?: string }} payload
+   * @param {{ name?: string, role?: string, isActive?: boolean }} payload
    */
   updateTeamMember: async (id, payload) => {
     const response = await api.patch(`/auth/team-members/${id}`, payload);
@@ -102,7 +109,8 @@ export const authService = {
   },
 
   /**
-   * Admin-only: remove a teammate from the company.
+   * Admin-only: remove a teammate. Someone with history is deactivated instead
+   * ({ deactivated: true }) so their quotations and approvals stay intact.
    * @param {string} id
    */
   removeTeamMember: async (id) => {

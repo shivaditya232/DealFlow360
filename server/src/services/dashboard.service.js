@@ -22,6 +22,10 @@ function describeActivity(log) {
       return `Quotation ${log.entityId} fully fulfilled`;
     case "Quotation:BACKORDER_CREATED":
       return `Backorder created on quotation ${log.entityId}`;
+    case "Quotation:CANCELLED":
+      return `Quotation ${log.entityId} cancelled`;
+    case "Quotation:REOPENED":
+      return `Quotation ${log.entityId} reopened`;
     case "Quotation:ESCALATED":
       return `Quotation ${log.entityId} escalated`;
     case "ApprovalStep:APPROVED":

@@ -51,8 +51,8 @@ export default function AddLineModal({ open, onClose, quotationId, customerTier,
   const isOver = effectiveLimit != null && Number(discountPercent) > effectiveLimit;
 
   const submit = async () => {
-    if (!productId || quantity < 1) {
-      setError('Pick a product and a valid quantity.');
+    if (!productId || !Number.isInteger(Number(quantity)) || Number(quantity) < 1) {
+      setError('Pick a product and a whole quantity of at least 1.');
       return;
     }
     if (lineType === 'RECURRING' && useCustomTenure && (!customTenureMonths || customTenureMonths < 1)) {
@@ -112,7 +112,7 @@ export default function AddLineModal({ open, onClose, quotationId, customerTier,
           type="number" min={0} max={100} value={discountPercent}
           onChange={(e) => setDiscountPercent(e.target.value)}
           helperText={effectiveLimit != null ? `Limit for this line: ${effectiveLimit}%` : undefined}
-          error={isOver ? `Over limit by ${(Number(discountPercent) - effectiveLimit).toFixed(0)}pt — will need approval` : undefined}
+          error={isOver ? `Over limit by ${Number((Number(discountPercent) - effectiveLimit).toFixed(2))}pt — may need approval` : undefined}
         />
       </div>
 
@@ -141,6 +141,9 @@ export default function AddLineModal({ open, onClose, quotationId, customerTier,
             <option value="YEARLY">Yearly</option>
             <option value="CUSTOM">Specific tenure…</option>
           </Select>
+          <p className="df-text-sm df-text-muted" style={{ marginBottom: 12 }}>
+            The product price is per month. Weekly, quarterly and yearly bills are worked out from it; a specific tenure is billed monthly.
+          </p>
 
           {useCustomTenure && (
             <Input

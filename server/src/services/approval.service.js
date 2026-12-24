@@ -24,7 +24,7 @@ export async function listPendingApprovals(approverId, companyId, role) {
   // ADMIN, any pending step at all — see comment above).
   const steps = await prisma.approvalStep.findMany({
     where: {
-      quotation: { companyId },
+      quotation: { companyId, status: "PENDING_APPROVAL" },
       status: "PENDING",
       ...roleFilter,
     },
@@ -41,6 +41,7 @@ export async function listPendingApprovals(approverId, companyId, role) {
             },
           },
           rep: { select: { id: true, name: true } },
+          approvalSteps: { where: { status: "PENDING" }, select: { stepOrder: true } },
           lines: {
             include: { product: { select: { name: true, category: true, taxRate: true } } },
           },
@@ -50,7 +51,11 @@ export async function listPendingApprovals(approverId, companyId, role) {
     orderBy: { createdAt: "asc" },
   });
 
-  return steps;
+  // Only the step whose turn it is: Finance shouldn't see a quotation until the
+  // Manager has signed off.
+  return steps
+    .filter((s) => s.stepOrder === Math.min(...s.quotation.approvalSteps.map((x) => x.stepOrder)))
+    .map(({ quotation: { approvalSteps, ...quotation }, ...step }) => ({ ...step, quotation }));
 }
 
 // ─── Act on a pending approval ────────────────────────────────────────────────
@@ -60,7 +65,8 @@ export async function listPendingApprovals(approverId, companyId, role) {
  *
  * APPROVE: marks step done, advances chain or confirms quotation.
  * REJECT:  closes quotation as REJECTED, notifies all watchers.
- * RETURN:  moves quotation back to NEGOTIATING for rep to revise.
+ * RETURN:  moves quotation back to DRAFT so the rep can edit and resubmit it. It
+ *          must not be NEGOTIATING: the customer could accept the refused discount.
  *
  * Bug fix: this used to find the current pending step and act on it with no
  * check at all that the CALLER's own role matched that step's approverRole.
@@ -97,155 +103,92 @@ export async function actOnApproval(approverId, companyId, role, quotationId, { 
     throw httpError(403, `This step needs ${currentStep.approverRole} approval — not yours to act on`);
   }
 
+  // Nobody signs off their own quotation, unless they are the only person in the
+  // company who could.
+  if (quotation.repId === approverId) {
+    const otherApprover = await prisma.user.findFirst({
+      where: {
+        companyId,
+        isActive: true,
+        id: { not: approverId },
+        role: { in: [currentStep.approverRole, "ADMIN"] },
+      },
+      select: { id: true },
+    });
+    if (otherApprover) throw httpError(403, "You can't approve your own quotation. Another approver has to review it.");
+  }
+
   const now = new Date();
+  const stepStatus = { APPROVE: "APPROVED", REJECT: "REJECTED", RETURN: "RETURNED" }[action];
+  const nextStep =
+    action === "APPROVE"
+      ? quotation.approvalSteps.find((s) => s.stepOrder > currentStep.stepOrder && s.status === "PENDING")
+      : null;
+  // Final approval lands on APPROVED, not CONFIRMED: only the customer confirms.
+  const newStatus = nextStep
+    ? "PENDING_APPROVAL"
+    : { APPROVE: "APPROVED", REJECT: "REJECTED", RETURN: "DRAFT" }[action];
 
-  if (action === "REJECT") {
-    await prisma.$transaction([
-      prisma.approvalStep.update({
-        where: { id: currentStep.id },
-        data: { status: "REJECTED", approverId, actedAt: now, reason },
-      }),
-      prisma.quotation.update({
-        where: { id: quotationId },
-        data: { status: "REJECTED", lastActivityAt: now },
-      }),
-      prisma.auditLog.create({
+  await prisma.$transaction(async (tx) => {
+    // Conditional updates: if someone else acted a moment ago, only one wins.
+    const claimedQuotation = await tx.quotation.updateMany({
+      where: { id: quotationId, status: "PENDING_APPROVAL" },
+      data: { status: newStatus, lastActivityAt: now },
+    });
+    const claimedStep = await tx.approvalStep.updateMany({
+      where: { id: currentStep.id, status: "PENDING" },
+      data: { status: stepStatus, approverId, actedAt: now, reason: reason ?? null },
+    });
+    if (claimedQuotation.count === 0 || claimedStep.count === 0) {
+      throw httpError(409, "Someone else already acted on this approval. Please refresh.");
+    }
+    if (action !== "APPROVE") {
+      await tx.approvalStep.deleteMany({ where: { quotationId, status: "PENDING" } });
+    }
+
+    await tx.auditLog.create({
+      data: {
+        companyId,
+        userId: approverId,
+        entityType: "ApprovalStep",
+        entityId: currentStep.id,
+        action: stepStatus,
+        metadata: { reason, quotationId, approverRole: currentStep.approverRole },
+      },
+    });
+    if (newStatus === "APPROVED") {
+      await tx.auditLog.create({
         data: {
           companyId,
           userId: approverId,
-          entityType: "ApprovalStep",
-          entityId: currentStep.id,
-          action: "REJECTED",
-          metadata: { reason, quotationId, approverRole: currentStep.approverRole },
+          entityType: "Quotation",
+          entityId: quotationId,
+          action: "APPROVED",
+          metadata: { approvedViaChain: true, finalApprover: approverId },
         },
-      }),
-    ]);
-
-    broadcast(quotationId, {
-      event: "QUOTATION_REJECTED",
-      quotationId,
-      rejectedBy: approverId,
-      reason,
-    });
-
-    return { quotationId, status: "REJECTED" };
-  }
-
-  if (action === "RETURN") {
-    await prisma.$transaction([
-      prisma.approvalStep.update({
-        where: { id: currentStep.id },
-        data: { status: "RETURNED", approverId, actedAt: now, reason },
-      }),
-      prisma.quotation.update({
-        where: { id: quotationId },
-        data: { status: "NEGOTIATING", lastActivityAt: now },
-      }),
-      prisma.auditLog.create({
-        data: {
-          companyId,
-          userId: approverId,
-          entityType: "ApprovalStep",
-          entityId: currentStep.id,
-          action: "RETURNED",
-          metadata: { reason, quotationId, approverRole: currentStep.approverRole },
-        },
-      }),
-    ]);
-
-    broadcast(quotationId, {
-      event: "QUOTATION_RETURNED_FOR_REVISION",
-      quotationId,
-      returnedBy: approverId,
-      reason,
-    });
-
-    return { quotationId, status: "NEGOTIATING" };
-  }
-
-  // action === "APPROVE"
-  await prisma.approvalStep.update({
-    where: { id: currentStep.id },
-    data: { status: "APPROVED", approverId, actedAt: now },
+      });
+    }
   });
-
-  await prisma.auditLog.create({
-    data: {
-      companyId,
-      userId: approverId,
-      entityType: "ApprovalStep",
-      entityId: currentStep.id,
-      action: "APPROVED",
-      metadata: { quotationId, approverRole: currentStep.approverRole },
-    },
-  });
-
-  // Check if there is a next step pending (e.g. Finance after Manager)
-  const nextStep = quotation.approvalSteps.find(
-    (s) => s.stepOrder > currentStep.stepOrder && s.status === "PENDING"
-  );
 
   if (nextStep) {
-    // Chain continues — quotation stays PENDING_APPROVAL, next approver takes over
-    await prisma.quotation.update({
-      where: { id: quotationId },
-      data: { lastActivityAt: now },
-    });
-
     broadcast(quotationId, {
       event: "APPROVAL_STEP_APPROVED",
-      quotationId,
       approvedStep: currentStep.approverRole,
       nextStep: nextStep.approverRole,
     });
-
-    return { quotationId, status: "PENDING_APPROVAL", nextStep: nextStep.approverRole };
+    return { quotationId, status: newStatus, nextStep: nextStep.approverRole };
   }
 
-  // All internal approval steps done → APPROVED, not CONFIRMED.
-  //
-  // Bug fix: this used to jump straight to CONFIRMED here, which finalized
-  // the deal on the company's internal say-so alone and skipped the customer
-  // entirely — a quotation that needed Manager/Finance sign-off would clear
-  // approval and land in the portal already CONFIRMED, so the customer could
-  // never negotiate or even explicitly accept it (assertQuotationNegotiable
-  // only allows APPROVED/NEGOTIATING; CONFIRMED is read-only on purpose).
-  // A quotation that DIDN'T need approval already goes to APPROVED (see the
-  // steps.length === 0 branch in quotation.service.js), which the customer
-  // can then negotiate or accept via acceptQuotation/confirmQuotation in
-  // portal.service.js. This makes the two paths consistent: internal
-  // approval opens the door, only the customer's own acceptance confirms it.
-  await prisma.quotation.update({
-    where: { id: quotationId },
-    data: { status: "APPROVED", lastActivityAt: now },
-  });
-
-  await prisma.auditLog.create({
-    data: {
-      companyId,
-      userId: approverId,
-      entityType: "Quotation",
-      entityId: quotationId,
-      action: "APPROVED",
-      metadata: { approvedViaChain: true, finalApprover: approverId },
-    },
-  });
-
   broadcast(quotationId, {
-    event: "QUOTATION_APPROVED",
-    quotationId,
-    approvedBy: approverId,
+    event: {
+      APPROVE: "QUOTATION_APPROVED",
+      REJECT: "QUOTATION_REJECTED",
+      RETURN: "QUOTATION_RETURNED_FOR_REVISION",
+    }[action],
+    actedBy: approverId,
+    reason,
   });
-
-  // NOTE: fulfillment/billing are NOT fired here. main's version used to fire
-  // them at this point and return status "CONFIRMED", but this session's bug
-  // fix changed final-step approval to land on "APPROVED" (not "CONFIRMED") so
-  // the customer still gets to negotiate/accept in the portal — see the long
-  // comment above this block. Fulfillment/billing now only fire once the
-  // quotation actually reaches CONFIRMED, which happens via the customer's own
-  // acceptance in portal.service.js (acceptQuotation / executeAcceptFlow),
-  // where the merged-in triggerFulfillment/triggerBilling calls already live.
-  return { quotationId, status: "APPROVED" };
+  return { quotationId, status: newStatus };
 }
 
 // ─── Detail view for the Approval Detail screen ────────────────────────────

@@ -22,10 +22,9 @@
  * long as that tab stays open, and logging into a different role in
  * another tab can no longer touch it. The trade-off: a session no longer
  * survives closing the tab / restarting the browser (what "Remember me"
- * used to buy you) — `rememberMe` is still accepted here so callers don't
- * need changes, it's just a no-op now. If persistence-across-restart is
- * wanted back later, that needs a per-tab-keyed storage scheme, not a
- * blanket localStorage flag — flag this file if that comes up.
+ * used to buy you), which is why the login form has no such checkbox. If
+ * persistence-across-restart is wanted back later, that needs a
+ * per-tab-keyed storage scheme, not a blanket localStorage flag.
  */
 
 const TOKEN_KEY = 'df_token';
@@ -111,14 +110,13 @@ export function getLanding() {
 
 /**
  * Store authentication session — always scoped to THIS tab (see the
- * file-level comment for why `rememberMe` is accepted but ignored).
+ * file-level comment).
  * @param {{
  *   token: string,
  *   user?: object,
  *   customer?: object,
  *   landing?: string,
- *   accountType?: string,
- *   rememberMe?: boolean
+ *   accountType?: string
  * }} params
  */
 export function setAuth({ token, user, customer, landing, accountType }) {

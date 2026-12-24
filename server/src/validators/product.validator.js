@@ -8,6 +8,7 @@ export const createProductSchema = z.object({
   taxRate: z.number().min(0).max(100).default(0),
   marginPercent: z.number().min(0).max(100).default(0),
   description: z.string().max(2000).optional().nullable(),
+  isPhysical: z.boolean().default(true),
 
   // Optional: register this new product as an upsell suggestion for an
   // existing "base" product — e.g. creating "Extended Warranty" and marking
@@ -39,6 +40,7 @@ export const updateProductSchema = z
     taxRate: z.number().min(0).max(100).optional(),
     marginPercent: z.number().min(0).max(100).optional(),
     description: z.string().max(2000).optional().nullable(),
+    isPhysical: z.boolean().optional(),
   })
   .refine((data) => Object.keys(data).length > 0, {
     message: "Provide at least one field to update",

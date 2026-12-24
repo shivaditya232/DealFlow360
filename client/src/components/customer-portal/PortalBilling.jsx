@@ -4,6 +4,9 @@ import portalService from '../../services/portal.service';
 import PortalSectionHeader from './PortalSectionHeader';
 import PortalEmptyState from './PortalEmptyState';
 import Badge from '../ui/Badge';
+import { cycleUnit, formatDate, formatMoney } from '../../utils/quotation';
+
+const INVOICE_VARIANT = { PAID: 'success', OVERDUE: 'danger', CREDITED: 'neutral' };
 
 export default function PortalBilling() {
   const [billingData, setBillingData] = useState({ oneTimeInvoices: [], recurringSubscriptions: [] });
@@ -105,7 +108,7 @@ export default function PortalBilling() {
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
               <Zap size={18} color="var(--color-primary-500)" />
               <h3 style={{ fontSize: '1rem', fontWeight: '700', color: 'var(--text-primary)' }}>
-                Active Subscriptions ({recurringSubscriptions.length})
+                Subscriptions ({recurringSubscriptions.length})
               </h3>
             </div>
 
@@ -118,7 +121,7 @@ export default function PortalBilling() {
                 color: 'var(--text-muted)',
                 fontSize: '0.875rem'
               }}>
-                No active recurring subscriptions found.
+                No subscriptions yet.
               </div>
             ) : (
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '1rem' }}>
@@ -155,16 +158,26 @@ export default function PortalBilling() {
                       justifyContent: 'space-between',
                       alignItems: 'center'
                     }}>
-                      <span className="df-text-sm df-text-muted">Subscription Total:</span>
+                      <span className="df-text-sm df-text-muted">Billed every {cycleUnit(sub.billingCycle)}:</span>
                       <span style={{ fontWeight: '800', fontSize: '1.1rem', color: 'var(--text-primary)' }}>
-                        ${sub.amount.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                        {formatMoney(sub.amount)}
                       </span>
                     </div>
 
                     <div style={{ fontSize: '0.8125rem', color: 'var(--text-muted)', display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
-                      <div>Next Billing: <strong style={{ color: 'var(--text-primary)' }}>{new Date(sub.nextBillingDate).toLocaleDateString()}</strong></div>
-                      <div>Period End: {new Date(sub.currentPeriodEnd).toLocaleDateString()}</div>
+                      {sub.status === 'ACTIVE' && (
+                        <div>Next billing: <strong style={{ color: 'var(--text-primary)' }}>{formatDate(sub.nextBillingDate)}</strong></div>
+                      )}
+                      {sub.endsAt && <div>Contract ends: {formatDate(sub.endsAt)}</div>}
                     </div>
+
+                    {sub.events.map((ev) => (
+                      <div key={ev.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', fontSize: '0.8125rem', color: 'var(--text-muted)' }}>
+                        <span>{formatDate(ev.dueDate)}</span>
+                        <span style={{ color: 'var(--text-primary)', fontWeight: 600 }}>{formatMoney(ev.amount)}</span>
+                        <Badge variant={INVOICE_VARIANT[ev.status] || 'warning'}>{ev.status}</Badge>
+                      </div>
+                    ))}
                   </div>
                 ))}
               </div>
@@ -211,8 +224,6 @@ export default function PortalBilling() {
                     </thead>
                     <tbody>
                       {oneTimeInvoices.map((inv) => {
-                        const isPaid = inv.status === 'PAID';
-                        const isOverdue = inv.status === 'OVERDUE';
                         return (
                           <tr key={inv.id} style={{ cursor: 'default' }}>
                             <td>
@@ -225,7 +236,7 @@ export default function PortalBilling() {
                             </td>
                             <td>
                               <span style={{ fontWeight: '700', fontSize: '1rem' }}>
-                                ${inv.amount.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                                {formatMoney(inv.amount)}
                               </span>
                             </td>
                             <td className="df-text-muted">
@@ -233,7 +244,7 @@ export default function PortalBilling() {
                             </td>
                             <td>
                               <Badge
-                                variant={isPaid ? 'success' : isOverdue ? 'danger' : 'warning'}
+                                variant={INVOICE_VARIANT[inv.status] || 'warning'}
                                 dot
                               >
                                 {inv.status}

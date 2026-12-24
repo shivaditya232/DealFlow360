@@ -9,6 +9,25 @@ import Skeleton from '../../components/ui/Skeleton';
 import configService from '../../services/config.service';
 
 const TIERS = ['BRONZE', 'SILVER', 'GOLD'];
+const MAX_SCORE = 999.99;
+
+// Says what happens to scores the ranges leave out (server: approvalRouter.js).
+// Scores have two decimals, so ranges touch when they are 0.01 apart or less.
+function ruleNotes(rules) {
+  if (!rules.length) return [];
+  const ranges = rules
+    .map((r) => ({ min: Number(r.minDiscountPercent), max: Number(r.maxDiscountPercent) }))
+    .sort((a, b) => a.min - b.min);
+  const notes = [];
+  if (ranges[0].min > 0.01) notes.push(`Scores under ${ranges[0].min} need no approval.`);
+  let reached = ranges[0].max;
+  for (const range of ranges.slice(1)) {
+    if (range.min - reached > 0.011) notes.push(`Scores between ${reached} and ${range.min} are treated like the ${range.min}–${range.max} range.`);
+    reached = Math.max(reached, range.max);
+  }
+  if (reached < MAX_SCORE) notes.push(`Scores over ${reached} need every approver ticked in any range.`);
+  return notes;
+}
 
 // Mockup screen 18 ("Discount tiers and approval chains") — the Admin
 // config screen for the governance rules riskCalculator.js and
@@ -75,9 +94,14 @@ export default function DiscountConfigPage() {
         return;
       }
     }
+    const names = categoryLimits.map((c) => c.category.trim().toLowerCase());
+    if (new Set(names).size !== names.length) {
+      setError('Each category can only have one limit.');
+      return;
+    }
     for (const r of approvalChainRules) {
       if (Number(r.maxDiscountPercent) < Number(r.minDiscountPercent)) {
-        setError('Every approval rule needs max % >= min %.');
+        setError('In every approval rule, the second score must be at least the first.');
         return;
       }
     }
@@ -187,7 +211,7 @@ export default function DiscountConfigPage() {
               <div className="df-card-header" style={{ marginBottom: 12 }}>
                 <div>
                   <div className="df-card-title">Approval Chain</div>
-                  <div className="df-card-subtitle">Blended risk score range → who must approve</div>
+                  <div className="df-card-subtitle">Risk score = percentage points over the limit, added up across lines. Both ends of a range are included.</div>
                 </div>
                 <button type="button" className="df-btn df-btn-outline df-btn-sm" onClick={addRule}>
                   <Plus size={13} /> Add Rule
@@ -197,14 +221,14 @@ export default function DiscountConfigPage() {
                 {approvalChainRules.map((r, idx) => (
                   <div key={idx} style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
                     <Input
-                      type="number" min="0" step="0.5"
+                      type="number" min="0" max={MAX_SCORE} step="any"
                       value={r.minDiscountPercent}
                       onChange={(e) => updateRule(idx, 'minDiscountPercent', e.target.value)}
                       style={{ maxWidth: 110 }}
                     />
                     <span className="df-text-sm df-text-muted">to</span>
                     <Input
-                      type="number" min="0" step="0.5"
+                      type="number" min="0" max={MAX_SCORE} step="any"
                       value={r.maxDiscountPercent}
                       onChange={(e) => updateRule(idx, 'maxDiscountPercent', e.target.value)}
                       style={{ maxWidth: 110 }}
@@ -218,9 +242,12 @@ export default function DiscountConfigPage() {
                 ))}
                 {approvalChainRules.length === 0 && (
                   <div className="df-text-sm df-text-muted">
-                    No rules configured — every blended risk score above 0 will currently require nothing. Add at least one range.
+                    No rules configured — every quotation over its discount limits goes to a Manager. Add ranges to change that.
                   </div>
                 )}
+                {ruleNotes(approvalChainRules).map((note) => (
+                  <div key={note} className="df-text-sm df-text-muted">{note}</div>
+                ))}
               </div>
             </Card>
           </div>

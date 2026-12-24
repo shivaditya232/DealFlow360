@@ -1,5 +1,6 @@
 import prisma from "../config/prisma.js";
 import { logAction } from "./audit.service.js";
+import { broadcast } from "../sockets/index.js";
 import { buildLineBreakdown } from "../utils/risk.util.js";
 import { httpError } from "../utils/httpError.js";
 // Shared with the friend's Approval module — one formula, used everywhere.
@@ -52,6 +53,7 @@ export async function createQuotation({ companyId, repId, customerId }) {
     data: { companyId, customerId, repId },
   });
   await logAction({ companyId, userId: repId, entityType: "Quotation", entityId: quotation.id, action: "CREATED" });
+  broadcast(quotation.id, { event: "QUOTATION_CREATED" });
   return quotation;
 }
 
@@ -105,6 +107,9 @@ export async function getQuotationDetail({ companyId, quotationId, userId, role 
   return {
     id: quotation.id,
     status: quotation.status,
+    expiresAt: quotation.expiresAt,
+    confirmationDeadline: quotation.confirmationDeadline,
+    promisedDeliveryDate: quotation.promisedDeliveryDate,
     blendedRiskScore: quotation.blendedRiskScore,
     customer: { id: quotation.customer.id, name: quotation.customer.name, tier: quotation.customer.tier },
     rep: quotation.rep,
@@ -119,6 +124,8 @@ export async function getQuotationDetail({ companyId, quotationId, userId, role 
       status: breakdownByLineId[line.id].status,
       lineTotal: Math.round(lineTotal(line) * 100) / 100,
       lineType: line.lineType,
+      billingCycle: line.billingCycle,
+      customTenureMonths: line.customTenureMonths,
     })),
     negotiationThread: quotation.negotiationProposals.map((p) => ({
       id: p.id,
@@ -127,6 +134,7 @@ export async function getQuotationDetail({ companyId, quotationId, userId, role 
       fromName: p.proposedByUser?.name ?? p.proposedByCustomer?.name ?? p.proposedByType,
       message: p.message,
       proposedChanges: p.proposedChanges,
+      requestedDeliveryDate: p.requestedDeliveryDate,
       status: p.status,
       createdAt: p.createdAt,
     })),
@@ -255,57 +263,94 @@ export async function getUpsellSuggestions({ companyId, quotationId, userId, rol
     }));
 }
 
-// Shared by submit-for-approval and by negotiation.service when a re-approval
-// is triggered post-acceptance. Recomputes risk off current lines, either
-// auto-approves or (re)builds the ApprovalStep chain, and persists it.
-export async function runApprovalRouting({ companyId, quotationId, customerTier, actingUserId = null }) {
-  const lines = await prisma.quotationLine.findMany({ where: { quotationId } });
-  if (lines.length === 0) throw httpError(400, "Cannot submit a quotation with no line items");
-
-  // Friend's finalized formula: SUM(MAX(0, discount% - effectiveLimit%)) across lines.
-  const blendedRiskScore = await computeBlendedRiskScore(companyId, quotationId, customerTier);
-  const steps = await resolveApprovalSteps(companyId, blendedRiskScore);
-
-  await prisma.approvalStep.deleteMany({ where: { quotationId, status: "PENDING" } });
-
-  if (steps.length === 0) {
-    await prisma.quotation.update({
-      where: { id: quotationId },
-      data: { status: "APPROVED", blendedRiskScore, lastActivityAt: new Date() },
+// Recomputes risk off the current lines, then either auto-approves or builds the
+// ApprovalStep chain. One transaction, and only if the quotation is still a DRAFT,
+// so a double click can't create two chains.
+async function runApprovalRouting({ companyId, quotationId, customerTier, actingUserId }) {
+  const result = await prisma.$transaction(async (tx) => {
+    const { count } = await tx.quotation.updateMany({
+      where: { id: quotationId, status: "DRAFT" },
+      data: { status: "PENDING_APPROVAL", lastActivityAt: new Date() },
     });
-    await logAction({
-      companyId,
-      userId: actingUserId,
-      entityType: "Quotation",
-      entityId: quotationId,
-      action: "APPROVED",
-      metadata: { auto: true, blendedRiskScore },
-    });
-    return { status: "APPROVED", blendedRiskScore };
-  }
+    if (count === 0) throw httpError(409, "This quotation was already submitted");
+    if ((await tx.quotationLine.count({ where: { quotationId } })) === 0) {
+      throw httpError(400, "Cannot submit a quotation with no line items");
+    }
 
-  await prisma.$transaction([
-    prisma.quotation.update({
-      where: { id: quotationId },
-      data: { status: "PENDING_APPROVAL", blendedRiskScore, lastActivityAt: new Date() },
-    }),
-    prisma.approvalStep.createMany({ data: steps.map((s) => ({ quotationId, ...s })) }),
-  ]);
-  await logAction({
-    companyId,
-    userId: actingUserId,
-    entityType: "Quotation",
-    entityId: quotationId,
-    action: "SUBMITTED",
-    metadata: { blendedRiskScore, steps: steps.map((s) => s.approverRole) },
+    const blendedRiskScore = await computeBlendedRiskScore(companyId, quotationId, customerTier, tx);
+    const steps = await resolveApprovalSteps(companyId, blendedRiskScore, tx);
+    const status = steps.length === 0 ? "APPROVED" : "PENDING_APPROVAL";
+
+    await tx.approvalStep.deleteMany({ where: { quotationId, status: "PENDING" } });
+    await tx.approvalStep.createMany({ data: steps.map((s) => ({ quotationId, ...s })) });
+    await tx.quotation.update({ where: { id: quotationId }, data: { status, blendedRiskScore } });
+    await tx.auditLog.create({
+      data: {
+        companyId,
+        userId: actingUserId,
+        entityType: "Quotation",
+        entityId: quotationId,
+        action: steps.length === 0 ? "APPROVED" : "SUBMITTED",
+        metadata: steps.length === 0
+          ? { auto: true, blendedRiskScore }
+          : { blendedRiskScore, steps: steps.map((s) => s.approverRole) },
+      },
+    });
+    return { status, blendedRiskScore };
   });
-  return { status: "PENDING_APPROVAL", blendedRiskScore };
+  broadcast(quotationId, { event: result.status === "APPROVED" ? "QUOTATION_APPROVED" : "QUOTATION_SUBMITTED" });
+  return result;
+}
+
+// Back to DRAFT so the rep can revise it: after a rejection, or when the customer
+// let it expire. Expiry dates are cleared because they belonged to the old offer.
+export async function reopenQuotation({ companyId, quotationId, userId, role }) {
+  const quotation = await getScopedQuotation(companyId, quotationId, {}, { userId, role });
+  const now = new Date();
+  const expired = [quotation.expiresAt, quotation.confirmationDeadline].some((d) => d && d < now);
+  const allowed = expired ? ["REJECTED", "APPROVED", "NEGOTIATING"] : ["REJECTED"];
+  return closeOrReopen({
+    companyId, quotationId, userId, allowed,
+    data: { status: "DRAFT", expiresAt: null, confirmationDeadline: null },
+    action: "REOPENED",
+    refusal: "Only rejected or expired quotations can be reopened",
+  });
+}
+
+// Before confirmation only: after that there are shipments and invoices.
+export async function cancelQuotation({ companyId, quotationId, userId, role }) {
+  await getScopedQuotation(companyId, quotationId, {}, { userId, role });
+  return closeOrReopen({
+    companyId, quotationId, userId,
+    allowed: ["DRAFT", "PENDING_APPROVAL", "APPROVED", "NEGOTIATING", "REJECTED"],
+    data: { status: "CANCELLED", cancelledAt: new Date() },
+    action: "CANCELLED",
+    refusal: "Confirmed orders can't be cancelled here",
+  });
+}
+
+async function closeOrReopen({ companyId, quotationId, userId, allowed, data, action, refusal }) {
+  await prisma.$transaction(async (tx) => {
+    const { count } = await tx.quotation.updateMany({
+      where: { id: quotationId, status: { in: allowed } },
+      data: { ...data, lastActivityAt: new Date() },
+    });
+    if (count === 0) throw httpError(409, refusal);
+    await tx.approvalStep.deleteMany({ where: { quotationId, status: "PENDING" } });
+    await tx.negotiationProposal.updateMany({
+      where: { quotationId, status: "PENDING" },
+      data: { status: "REJECTED", respondedAt: new Date() },
+    });
+    await tx.auditLog.create({
+      data: { companyId, userId, entityType: "Quotation", entityId: quotationId, action },
+    });
+  });
+  broadcast(quotationId, { event: `QUOTATION_${action}` });
+  return { id: quotationId, status: data.status };
 }
 
 export async function submitQuotation({ companyId, quotationId, actingUserId, role }) {
   const quotation = await getScopedQuotation(companyId, quotationId, { customer: true }, { userId: actingUserId, role });
-  if (!["DRAFT", "NEGOTIATING"].includes(quotation.status)) {
-    throw httpError(409, "Only draft or negotiating quotations can be submitted");
-  }
+  if (quotation.status !== "DRAFT") throw httpError(409, "Only draft quotations can be submitted");
   return runApprovalRouting({ companyId, quotationId, customerTier: quotation.customer.tier, actingUserId });
 }

@@ -22,14 +22,10 @@ import TeamPage from './pages/team/TeamPage';
 import AppShell from './components/layout/AppShell';
 import ProtectedRoute from './routes/ProtectedRoute';
 import RoleGuard from './routes/RoleGuard';
+import PageTitle from './components/system/PageTitle';
+import BillingPage from './pages/billing/BillingPage';
+import { ADMIN_ROLES, APPROVALS_ROLES, BILLING_ROLES, INTERNAL_ROLES, PRODUCTS_ROLES, TEAM_ROLES } from './config/roleAccess';
 
-// Internal roles that can reach the rep workspace (Dashboard/Quotations);
-// /approvals narrows further to Manager/Finance/Admin via a nested RoleGuard.
-const INTERNAL_ROLES = ['SALES_REP', 'MANAGER', 'FINANCE', 'ADMIN'];
-const APPROVAL_ROLES = ['MANAGER', 'FINANCE', 'ADMIN'];
-const ADMIN_ROLES = ['ADMIN'];
-const PRODUCTS_ROLES = ['ADMIN'];
-const TEAM_ROLES = ['ADMIN'];
 
 /**
  * Root Index Dispatcher — sends an authenticated user to their landing
@@ -49,6 +45,7 @@ export default function App() {
       <OfflineBanner />
       <AuthProvider>
         <BrowserRouter>
+          <PageTitle />
           <Routes>
             {/* Public Auth Routes */}
             <Route path="/login" element={<Login />} />
@@ -73,7 +70,7 @@ export default function App() {
               <Route
                 path="/approvals"
                 element={
-                  <RoleGuard allowedRoles={APPROVAL_ROLES}>
+                  <RoleGuard allowedRoles={APPROVALS_ROLES}>
                     <ApprovalsList />
                   </RoleGuard>
                 }
@@ -81,7 +78,7 @@ export default function App() {
               <Route
                 path="/approvals/:id"
                 element={
-                  <RoleGuard allowedRoles={APPROVAL_ROLES}>
+                  <RoleGuard allowedRoles={APPROVALS_ROLES}>
                     <ApprovalDetail />
                   </RoleGuard>
                 }
@@ -89,8 +86,16 @@ export default function App() {
               <Route
                 path="/reports"
                 element={
-                  <RoleGuard allowedRoles={APPROVAL_ROLES}>
+                  <RoleGuard allowedRoles={APPROVALS_ROLES}>
                     <ReportsPage />
+                  </RoleGuard>
+                }
+              />
+              <Route
+                path="/billing"
+                element={
+                  <RoleGuard allowedRoles={BILLING_ROLES}>
+                    <BillingPage />
                   </RoleGuard>
                 }
               />

@@ -41,6 +41,9 @@ export default function SignupForm({ onSubmitSuccess }) {
   // is just so the UI can gate the submit button and give immediate feedback.
   const [otpStatus, setOtpStatus] = useState('idle'); // 'idle' | 'sent' | 'verified'
 
+  // Set once the account exists but still needs the company Admin's approval.
+  const [pendingMessage, setPendingMessage] = useState(null);
+
   const emailIsValid = SIMPLE_EMAIL_RE.test(formData.email.trim());
 
   const handleChange = (e) => {
@@ -172,6 +175,11 @@ export default function SignupForm({ onSubmitSuccess }) {
     try {
       const response = await signup(payload);
 
+      if (response.pendingApproval) {
+        setPendingMessage(response.message);
+        return;
+      }
+
       const destination = response.landing === 'PORTAL' ? '/portal' : '/dashboard';
       const destinationName = response.landing === 'PORTAL' ? 'Customer Portal' : 'Dashboard';
       const companyCreatedNote = response.company?.isNewCompany
@@ -196,6 +204,7 @@ export default function SignupForm({ onSubmitSuccess }) {
       const validationDetails = err.response?.data?.details;
 
       let message = 'Registration request could not be completed. Please try again.';
+      if (status === null) message = "Can't reach the server. Check your connection and try again.";
 
       if (status === 409) {
         message = backendError || 'A company with this identifier already exists. Please choose a different company identifier.';
@@ -231,6 +240,23 @@ export default function SignupForm({ onSubmitSuccess }) {
       setIsSubmitting(false);
     }
   };
+
+  if (pendingMessage) {
+    return (
+      <div className="df-form-container df-signup-form-container">
+        <header className="df-form-header df-signup-form-header">
+          <h1 className="df-form-title df-signup-form-title">Waiting for approval</h1>
+        </header>
+        <div className="df-status-banner df-status-banner-success" role="status">
+          <CheckCircle2 size={18} className="flex-shrink-0" aria-hidden="true" />
+          <span>{pendingMessage}</span>
+        </div>
+        <footer className="df-form-footer">
+          <Link to="/login" className="df-signup-link">Back to sign in</Link>
+        </footer>
+      </div>
+    );
+  }
 
   return (
     <div className="df-form-container df-signup-form-container">
@@ -276,7 +302,7 @@ export default function SignupForm({ onSubmitSuccess }) {
           name="companySlug"
           label="Company"
           placeholder="e.g. my-new-company"
-          helperText="Enter your team's existing workspace ID to join it, or a new one to create your company (you'll become its Admin)."
+          helperText="Enter your team's existing workspace ID to ask to join it (its Admin approves you), or a new one to create your company (you'll become its Admin)."
           value={formData.companySlug}
           onChange={handleChange}
           onBlur={handleBlur}

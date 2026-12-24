@@ -3,11 +3,10 @@ import * as portalService from "../services/portal.service.js";
 
 export async function listQuotations(req, res, next) {
   try {
-    const { sub: customerId, companyId } = req.auth;
+    const { sub: customerId } = req.auth;
     // Forward optional ?status= filter — service validates it against the allowed set
     const result = await portalService.listPortalQuotations(
       customerId,
-      companyId,
       req.query.status
     );
     res.json(result);
@@ -18,8 +17,8 @@ export async function listQuotations(req, res, next) {
 
 export async function getQuotation(req, res, next) {
   try {
-    const { sub: customerId, companyId } = req.auth;
-    const result = await portalService.getPortalQuotation(customerId, companyId, req.params.id);
+    const { sub: customerId } = req.auth;
+    const result = await portalService.getPortalQuotation(customerId, req.params.id);
     res.json(result);
   } catch (err) {
     next(err);
@@ -28,8 +27,8 @@ export async function getQuotation(req, res, next) {
 
 export async function acceptQuotation(req, res, next) {
   try {
-    const { sub: customerId, companyId } = req.auth;
-    const result = await portalService.acceptQuotation(customerId, companyId, req.params.id);
+    const { sub: customerId } = req.auth;
+    const result = await portalService.acceptQuotation(customerId, req.params.id);
     res.json(result);
   } catch (err) {
     next(err);
@@ -38,11 +37,10 @@ export async function acceptQuotation(req, res, next) {
 
 export async function createProposal(req, res, next) {
   try {
-    const { sub: customerId, companyId } = req.auth;
+    const { sub: customerId } = req.auth;
     const data = proposalSchema.parse(req.body);
     const result = await portalService.createProposal(
       customerId,
-      companyId,
       req.params.id,
       data
     );
@@ -56,8 +54,8 @@ export async function createProposal(req, res, next) {
 // Identical to acceptQuotation but exposed under a /confirm path
 export async function confirmQuotation(req, res, next) {
   try {
-    const { sub: customerId, companyId } = req.auth;
-    const result = await portalService.acceptQuotation(customerId, companyId, req.params.id);
+    const { sub: customerId } = req.auth;
+    const result = await portalService.acceptQuotation(customerId, req.params.id);
     res.json(result);
   } catch (err) {
     next(err);
@@ -66,8 +64,8 @@ export async function confirmQuotation(req, res, next) {
 
 export async function getProfile(req, res, next) {
   try {
-    const { sub: customerId, companyId } = req.auth;
-    const result = await portalService.getProfile(customerId, companyId);
+    const { sub: customerId } = req.auth;
+    const result = await portalService.getProfile(customerId);
     res.json(result);
   } catch (err) {
     next(err);
@@ -75,10 +73,9 @@ export async function getProfile(req, res, next) {
 }
 export async function customerAcceptProposal(req, res, next) {
   try {
-    const { sub: customerId, companyId } = req.auth;
+    const { sub: customerId } = req.auth;
     const result = await portalService.customerAcceptProposal(
       customerId,
-      companyId,
       req.params.proposalId
     );
     res.json(result);
@@ -89,11 +86,10 @@ export async function customerAcceptProposal(req, res, next) {
 
 export async function rejectProposal(req, res, next) {
   try {
-    const { sub: customerId, companyId } = req.auth;
-    const data = customerRejectSchema.parse(req.body);
+    const { sub: customerId } = req.auth;
+    const data = customerRejectSchema.parse(req.body ?? {});
     const result = await portalService.customerRejectProposal(
       customerId,
-      companyId,
       req.params.proposalId,
       data
     );
@@ -106,11 +102,10 @@ export async function rejectProposal(req, res, next) {
 // Rep responding to a customer proposal (ACCEPT / REJECT / COUNTER)
 export async function repRespondToProposal(req, res, next) {
   try {
-    const { sub: repId, companyId } = req.auth;
+    const { sub: userId, companyId, role } = req.auth;
     const data = repResponseSchema.parse(req.body);
     const result = await portalService.respondToProposal(
-      repId,
-      companyId,
+      { userId, companyId, role },
       req.params.proposalId,
       data
     );
@@ -122,8 +117,8 @@ export async function repRespondToProposal(req, res, next) {
 
 export async function getOrders(req, res, next) {
   try {
-    const { sub: customerId, companyId } = req.auth;
-    const result = await portalService.getCustomerOrders(customerId, companyId);
+    const { sub: customerId } = req.auth;
+    const result = await portalService.getCustomerOrders(customerId);
     res.json(result);
   } catch (err) {
     next(err);
@@ -132,8 +127,8 @@ export async function getOrders(req, res, next) {
 
 export async function getBilling(req, res, next) {
   try {
-    const { sub: customerId, companyId } = req.auth;
-    const result = await portalService.getCustomerBilling(customerId, companyId);
+    const { sub: customerId } = req.auth;
+    const result = await portalService.getCustomerBilling(customerId);
     res.json(result);
   } catch (err) {
     next(err);

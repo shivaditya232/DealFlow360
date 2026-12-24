@@ -9,15 +9,7 @@ import dashboardService from '../services/dashboard.service';
 import quotationService from '../services/quotation.service';
 import { useAuth } from '../context/AuthContext';
 import { APPROVALS_ROLES } from '../config/roleAccess';
-
-const STATUS_META = {
-  DRAFT: { label: 'Draft', color: 'var(--chart-track)' },
-  PENDING_APPROVAL: { label: 'Pending Approval', color: 'var(--chart-series-4)' },
-  APPROVED: { label: 'Approved', color: 'var(--chart-series-3)' },
-  NEGOTIATING: { label: 'Negotiating', color: 'var(--chart-series-2)' },
-  CONFIRMED: { label: 'Confirmed', color: 'var(--chart-series-1)' },
-  REJECTED: { label: 'Rejected', color: 'var(--chart-series-5)' },
-};
+import { STATUS_META } from '../utils/quotation';
 
 function StatTile({ icon: Icon, gradient, value, label, to }) {
   const content = (
@@ -117,7 +109,7 @@ export default function Dashboard() {
           )}
         </div>
 
-        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(280px, 1.1fr) 1.4fr', gap: 20 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 340px), 1fr))', gap: 20 }}>
           <Card>
             <div className="df-card-header">
               <div>

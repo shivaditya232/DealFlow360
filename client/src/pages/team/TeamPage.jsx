@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Plus, Users, Pencil, Trash2 } from 'lucide-react';
+import { Plus, Users, Pencil, Trash2, UserCheck, UserX } from 'lucide-react';
 import TopBar from '../../components/layout/TopBar';
 import Card from '../../components/ui/Card';
 import Badge from '../../components/ui/Badge';
@@ -29,6 +29,7 @@ export default function TeamPage() {
   const [editingMember, setEditingMember] = useState(null);
   const [removingId, setRemovingId] = useState(null);
   const [error, setError] = useState(null);
+  const [notice, setNotice] = useState(null);
 
   const load = () => {
     authService.listTeamMembers().then(setMembers).catch(() => setError('Could not load team members.'));
@@ -37,14 +38,34 @@ export default function TeamPage() {
   useEffect(load, []);
 
   const handleRemove = async (member) => {
-    if (!window.confirm(`Remove "${member.name}" from the team? This can't be undone.`)) return;
+    if (!window.confirm(`Remove "${member.name}" from the team? If they have quotations or approvals on record, the account is deactivated instead.`)) return;
     setRemovingId(member.id);
     setError(null);
+    setNotice(null);
     try {
-      await authService.removeTeamMember(member.id);
+      const { deactivated } = await authService.removeTeamMember(member.id);
+      setNotice(deactivated
+        ? `${member.name} has history here, so the account was deactivated instead of deleted.`
+        : `${member.name} was removed.`);
       load();
     } catch (err) {
       setError(err.response?.data?.error || 'Could not remove that team member.');
+    } finally {
+      setRemovingId(null);
+    }
+  };
+
+  const setActive = async (member, isActive) => {
+    if (!isActive && !window.confirm(`Deactivate "${member.name}"? They are signed out and can't sign in until reactivated.`)) return;
+    setRemovingId(member.id);
+    setError(null);
+    setNotice(null);
+    try {
+      await authService.updateTeamMember(member.id, { isActive });
+      setNotice(`${member.name} ${isActive ? 'can now sign in' : 'was deactivated'}.`);
+      load();
+    } catch (err) {
+      setError(err.friendlyMessage || 'Could not update that team member.');
     } finally {
       setRemovingId(null);
     }
@@ -64,6 +85,7 @@ export default function TeamPage() {
 
       <div className="df-page">
         {error && <div className="df-error-text" style={{ marginBottom: 16 }}>{error}</div>}
+        {notice && <div className="df-status-banner df-status-banner-success" role="status" style={{ marginBottom: 16 }}><span>{notice}</span></div>}
 
         {!members ? (
           <Card><Skeleton height={220} /></Card>
@@ -89,6 +111,7 @@ export default function TeamPage() {
                     <th>Name</th>
                     <th>Email</th>
                     <th>Role</th>
+                    <th>Status</th>
                     <th style={{ textAlign: 'right' }}>Actions</th>
                   </tr>
                 </thead>
@@ -103,8 +126,19 @@ export default function TeamPage() {
                         </td>
                         <td className="df-text-muted">{m.email}</td>
                         <td><Badge variant={ROLE_VARIANT[m.role] || 'neutral'}>{m.role.replace('_', ' ')}</Badge></td>
+                        <td><Badge variant={m.isActive ? 'success' : 'warning'} dot>{m.isActive ? 'Active' : 'No access'}</Badge></td>
                         <td>
                           <div className="df-row-actions">
+                            <button
+                              type="button"
+                              className="df-icon-btn"
+                              aria-label={m.isActive ? `Deactivate ${m.name}` : `Give ${m.name} access`}
+                              title={m.isActive ? 'Deactivate' : 'Approve / reactivate'}
+                              disabled={isSelf || removingId === m.id}
+                              onClick={() => setActive(m, !m.isActive)}
+                            >
+                              {m.isActive ? <UserX size={15} /> : <UserCheck size={15} />}
+                            </button>
                             <button
                               type="button"
                               className="df-icon-btn"

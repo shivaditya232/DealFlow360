@@ -1,15 +1,20 @@
 import prisma from "../config/prisma.js";
-import redis from "../config/redis.js";
 import { httpError } from "../utils/httpError.js";
 import { computeBlendedRiskScore, fetchCurrentLimits } from "../utils/riskCalculator.js";
 import { resolveApprovalSteps } from "../utils/approvalRouter.js";
+import { billingEventStatus } from "./billing.service.js";
 import { broadcast } from "../sockets/index.js";
-import { triggerFulfillment, triggerBilling, applyProration } from "./fulfillment.service.js";
-import { computeLineTotal, roundMoney } from "../utils/pricing.util.js";
+import { processConfirmedOrder } from "./orderProcessing.service.js";
+import { computeCycleTotal, computeLineTotal, roundMoney } from "../utils/pricing.util.js";
 
-const TTL_72H_SECONDS = 72 * 60 * 60;
+const PROPOSAL_TTL_MS = 72 * 60 * 60 * 1000;
+const NEGOTIABLE_STATUSES = ["APPROVED", "NEGOTIATING"];
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
+//
+// Portal access is decided by customerId alone. Reps may sell to customers of any
+// company on the platform, so a quotation's companyId (the seller) can differ from
+// the customer's own; everything written here uses the quotation's companyId.
 
 function assertQuotationOwnership(quotation, customerId) {
   if (!quotation || quotation.customerId !== customerId) {
@@ -18,10 +23,38 @@ function assertQuotationOwnership(quotation, customerId) {
 }
 
 function assertQuotationNegotiable(quotation) {
-  const allowed = ["APPROVED", "NEGOTIATING"];
-  if (!allowed.includes(quotation.status)) {
+  if (!NEGOTIABLE_STATUSES.includes(quotation.status)) {
     throw httpError(409, `Quotation is not open for negotiation (status: ${quotation.status})`);
   }
+  const now = new Date();
+  if ((quotation.expiresAt && quotation.expiresAt < now) ||
+      (quotation.confirmationDeadline && quotation.confirmationDeadline < now)) {
+    throw httpError(409, "This quotation has expired. Please ask your sales rep for an updated one.");
+  }
+}
+
+// Moves the quotation to `data.status` only if it is still open, and locks its row
+// until the transaction ends. Every write path below goes through this first, so
+// two simultaneous requests can't both confirm the same order.
+async function claimQuotation(tx, quotationId, data) {
+  const { count } = await tx.quotation.updateMany({
+    where: { id: quotationId, status: { in: NEGOTIABLE_STATUSES } },
+    data: { ...data, lastActivityAt: new Date() },
+  });
+  if (count === 0) throw httpError(409, "This quotation was already updated. Please refresh.");
+}
+
+// Same idea for a proposal: only one response can win.
+async function claimProposal(tx, proposalId, status) {
+  const { count } = await tx.negotiationProposal.updateMany({
+    where: {
+      id: proposalId,
+      status: "PENDING",
+      OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
+    },
+    data: { status, respondedAt: new Date() },
+  });
+  if (count === 0) throw httpError(409, "This proposal has expired or was already answered.");
 }
 
 // ─── Portal: view quotations ───────────────────────────────────────────────────
@@ -40,10 +73,9 @@ const PORTAL_VISIBLE_STATUSES = ["APPROVED", "NEGOTIATING", "CONFIRMED", "PENDIN
  * Returns orderTotal and lineCount computed from lines.
  *
  * @param {string} customerId
- * @param {string} companyId
  * @param {string|undefined} statusFilter  - optional QuotationStatus value
  */
-export async function listPortalQuotations(customerId, companyId, statusFilter) {
+export async function listPortalQuotations(customerId, statusFilter) {
   const validFilter =
     statusFilter && PORTAL_VISIBLE_STATUSES.includes(statusFilter)
       ? statusFilter
@@ -51,7 +83,6 @@ export async function listPortalQuotations(customerId, companyId, statusFilter) 
 
   const quotations = await prisma.quotation.findMany({
     where: {
-      companyId,
       customerId,
       status: validFilter ? validFilter : { in: PORTAL_VISIBLE_STATUSES },
     },
@@ -59,7 +90,6 @@ export async function listPortalQuotations(customerId, companyId, statusFilter) 
     select: {
       id: true,
       status: true,
-      blendedRiskScore: true,
       createdAt: true,
       updatedAt: true,
       expiresAt: true,
@@ -90,25 +120,50 @@ export async function listPortalQuotations(customerId, companyId, statusFilter) 
 }
 
 /**
- * Returns a single quotation with full line detail — only if it belongs to this customer.
- * Includes the single current PENDING proposal (if any) so the UI can show negotiation state.
+ * Returns a single quotation with line detail — only if it belongs to this customer
+ * and is in a portal-visible status. Fields are listed explicitly: risk score,
+ * discount limits and other internal columns must not reach the customer.
  */
-export async function getPortalQuotation(customerId, companyId, quotationId) {
+export async function getPortalQuotation(customerId, quotationId) {
   const quotation = await prisma.quotation.findFirst({
-    where: { id: quotationId, companyId, customerId },
-    include: {
+    where: { id: quotationId, customerId, status: { in: PORTAL_VISIBLE_STATUSES } },
+    select: {
+      id: true,
+      companyId: true,
+      status: true,
+      createdAt: true,
+      updatedAt: true,
+      lastActivityAt: true,
+      expiresAt: true,
+      confirmationDeadline: true,
+      promisedDeliveryDate: true,
       lines: {
-        include: {
+        select: {
+          id: true,
+          quantity: true,
+          unitPrice: true,
+          discountPercent: true,
+          lineType: true,
+          billingCycle: true,
+          customTenureMonths: true,
           product: { select: { name: true, category: true, unit: true, taxRate: true } },
           variant: { select: { attributeName: true, attributeValue: true } },
         },
       },
-      // Full history for the chat view (mirrors quotation.service.js's
-      // getQuotationDetail on the internal side), oldest first.
+      // Full history for the chat view, oldest first.
       negotiationProposals: {
-        include: {
+        select: {
+          id: true,
+          lineId: true,
+          proposedByType: true,
           proposedByUser: { select: { name: true } },
           proposedByCustomer: { select: { name: true } },
+          proposedChanges: true,
+          message: true,
+          requestedDeliveryDate: true,
+          status: true,
+          expiresAt: true,
+          createdAt: true,
         },
         orderBy: { createdAt: "asc" },
       },
@@ -116,36 +171,37 @@ export async function getPortalQuotation(customerId, companyId, quotationId) {
   });
 
   if (!quotation) throw httpError(403, "Quotation not found or access denied");
+  const { companyId, negotiationProposals, ...visible } = quotation;
 
   // Compute line totals in application logic (not stored on the row)
   const lines = quotation.lines.map((l) => ({
     ...l,
     lineTotal: computeLineTotal({ ...l, taxRate: l.product.taxRate }),
   }));
-
   const orderTotal = roundMoney(lines.reduce((sum, l) => sum + l.lineTotal, 0));
 
-  // Full thread for the chat view, oldest first.
-  const negotiationThread = quotation.negotiationProposals.map((p) => ({
+  const negotiationThread = negotiationProposals.map((p) => ({
     id: p.id,
     lineId: p.lineId,
     from: p.proposedByType,
     fromName: p.proposedByUser?.name ?? p.proposedByCustomer?.name ?? p.proposedByType,
     message: p.message,
     proposedChanges: p.proposedChanges,
+    requestedDeliveryDate: p.requestedDeliveryDate,
     status: p.status,
     createdAt: p.createdAt,
   }));
 
-  // Flatten: currentProposal is null if nothing is PENDING (still needed for
-  // the accept/counter/reject action logic, unaffected by the fuller thread above)
-  const currentProposal = quotation.negotiationProposals.filter((p) => p.status === "PENDING").pop() ?? null;
+  const now = new Date();
+  const currentProposal =
+    negotiationProposals.filter((p) => p.status === "PENDING" && !(p.expiresAt && p.expiresAt < now)).pop() ?? null;
 
-  // Activity feed — relevant AuditLog entries for this quotation, newest first.
-  // Gives customers a persistent history even when they missed live WS events.
+  // Activity feed — newest first, so customers have a history even when they
+  // missed live events. Internal approval activity is left out.
   const auditLogs = await prisma.auditLog.findMany({
     where: {
       companyId,
+      action: { notIn: ["ESCALATED", "SUBMITTED", "RE_APPROVAL_TRIGGERED", "BILLING_SKIPPED"] },
       OR: [
         { entityId: quotationId },
         { entityType: "FulfillmentSplit", metadata: { path: ["quotationId"], equals: quotationId } },
@@ -155,21 +211,14 @@ export async function getPortalQuotation(customerId, companyId, quotationId) {
     take: 50,
   });
 
-  const activityFeed = auditLogs.map((log) => ({
-    action: log.action,
-    createdAt: log.createdAt,
-    note: log.metadata?.reason ?? log.metadata?.note ?? null,
-  }));
-
   return {
-    ...quotation,
-    negotiationProposals: undefined, // strip the raw array
+    ...visible,
     negotiationThread,
     currentProposal,
     lines,
     orderTotal,
     lineCount: lines.length,
-    activityFeed,
+    activityFeed: auditLogs.map((log) => ({ action: log.action, createdAt: log.createdAt, note: null })),
   };
 }
 
@@ -180,9 +229,9 @@ export async function getPortalQuotation(customerId, companyId, quotationId) {
  * Decision (locked): uses ScoreReason.label as-is (internal wording).
  * lastScoreChange is null if the customer has never had a score event.
  */
-export async function getProfile(customerId, companyId) {
+export async function getProfile(customerId) {
   const customer = await prisma.customer.findFirst({
-    where: { id: customerId, companyId },
+    where: { id: customerId },
     select: {
       name: true,
       email: true,
@@ -223,561 +272,377 @@ export async function getProfile(customerId, companyId) {
  * Customer accepts the quotation as-is → CONFIRMED.
  * Writes AuditLog + broadcasts to rep's workspace.
  */
-export async function acceptQuotation(customerId, companyId, quotationId) {
-  const quotation = await prisma.quotation.findFirst({
-    where: { id: quotationId, companyId },
-  });
-
+export async function acceptQuotation(customerId, quotationId) {
+  const quotation = await prisma.quotation.findUnique({ where: { id: quotationId } });
   assertQuotationOwnership(quotation, customerId);
   assertQuotationNegotiable(quotation);
 
-  // Guard: block confirmation while a PENDING proposal is still awaiting rep response.
-  // Confirming while a counter-offer is in flight is ambiguous — which terms apply?
-  const pendingProposal = await prisma.negotiationProposal.findFirst({
-    where: { quotationId, status: "PENDING" },
-    select: { id: true },
-  });
-  if (pendingProposal) {
-    throw httpError(
-      409,
-      "Cannot confirm while a negotiation proposal is still pending a response. " +
-        "Wait for the rep to accept, reject, or counter your proposal first."
-    );
-  }
+  await prisma.$transaction(async (tx) => {
+    await claimQuotation(tx, quotationId, { status: "CONFIRMED", processingPending: true });
 
-  const now = new Date();
+    // Confirming while an offer is still open is ambiguous — which terms apply?
+    const pendingProposal = await tx.negotiationProposal.findFirst({
+      where: { quotationId, status: "PENDING", OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] },
+      select: { proposedByType: true },
+    });
+    if (pendingProposal) {
+      throw httpError(
+        409,
+        pendingProposal.proposedByType === "CUSTOMER"
+          ? "Cannot confirm while your request is waiting for the sales rep's answer."
+          : "Please accept or decline the sales rep's counter-offer first."
+      );
+    }
 
-  await prisma.$transaction([
-    prisma.quotation.update({
-      where: { id: quotationId },
-      data: { status: "CONFIRMED", lastActivityAt: now },
-    }),
-    prisma.auditLog.create({
+    await tx.auditLog.create({
       data: {
-        companyId,
+        companyId: quotation.companyId,
         entityType: "Quotation",
         entityId: quotationId,
         action: "CONFIRMED",
         metadata: { confirmedBy: customerId, confirmedByType: "CUSTOMER" },
       },
-    }),
-  ]);
-
-  broadcast(quotationId, {
-    event: "QUOTATION_CONFIRMED",
-    quotationId,
-    confirmedBy: customerId,
+    });
   });
 
-  // Fire fulfillment + billing
-  triggerFulfillment(companyId, quotationId).catch((e) =>
-    console.error(`[fulfillment] quotation ${quotationId}:`, e.message)
-  );
-  triggerBilling(companyId, quotationId).catch((e) =>
-    console.error(`[billing] quotation ${quotationId}:`, e.message)
-  );
+  broadcast(quotationId, { event: "QUOTATION_CONFIRMED", confirmedBy: customerId });
+  processConfirmedOrder(quotationId);
 
   return { quotationId, status: "CONFIRMED" };
 }
 
-// ─── Portal: customer creates/overwrites a proposal ───────────────────────────
+// ─── Portal: customer creates a proposal ──────────────────────────────────────
 
 /**
- * Creates (or overwrites if one already exists for this quotation) a NegotiationProposal.
- * The overwrite-in-place model means there is always at most ONE proposal row per quotation
- * in the PENDING state at a time.
+ * Customer sends a message, a delivery date request and/or new terms.
+ * At most one proposal per quotation is PENDING: re-sending while their own is
+ * still unanswered edits it; sending while the rep's counter is open answers that
+ * counter (it becomes COUNTERED) and opens a new one.
  */
 export async function createProposal(
   customerId,
-  companyId,
   quotationId,
   { lineId, proposedChanges, message, requestedDeliveryDate }
 ) {
-  const quotation = await prisma.quotation.findFirst({
-    where: { id: quotationId, companyId },
-    include: { customer: { select: { tier: true } } },
+  const quotation = await prisma.quotation.findUnique({
+    where: { id: quotationId },
+    include: { customer: { select: { tier: true } }, lines: { select: { id: true } } },
   });
-
   assertQuotationOwnership(quotation, customerId);
   assertQuotationNegotiable(quotation);
 
-  // Snapshot current limits at this moment
-  const snapshotLimits = proposedChanges
-    ? await fetchCurrentLimits(companyId, quotation.customer.tier)
-    : null;
+  if (lineId && !quotation.lines.some((l) => l.id === lineId)) {
+    throw httpError(400, "That line is not part of this quotation");
+  }
+  // A quantity only makes sense for one line. With a single-line quotation the
+  // target is obvious; otherwise the customer has to say which one.
+  let targetLineId = lineId ?? null;
+  if (!targetLineId && proposedChanges?.quantity !== undefined) {
+    if (quotation.lines.length !== 1) throw httpError(400, "Choose which line the new quantity applies to");
+    targetLineId = quotation.lines[0].id;
+  }
 
-  const expiresAt = new Date(Date.now() + TTL_72H_SECONDS * 1000);
-  const now = new Date();
-
-  // Overwrite-in-place applies ONLY while a proposal is still PENDING (the
-  // customer editing their own not-yet-answered request). Once a proposal
-  // has been ACCEPTED/REJECTED/EXPIRED it's history — a new proposal after
-  // that must be a NEW row, or the negotiation thread (which reads every
-  // NegotiationProposal for the quotation, see quotation.service.js) loses
-  // every past round the moment the next one starts.
-  const existingPending = await prisma.negotiationProposal.findFirst({
-    where: { quotationId, status: "PENDING" },
-  });
-
-  let proposal;
-  const proposalData = {
+  const data = {
     quotationId,
-    lineId: lineId ?? null,
+    lineId: targetLineId,
     proposedByType: "CUSTOMER",
     proposedByUserId: null,
     proposedByCustomerId: customerId,
-    proposedChanges: proposedChanges ?? null,
-    snapshotLimits,
-    message: message ?? null,
+    proposedChanges: proposedChanges ?? {},
+    snapshotLimits: await fetchCurrentLimits(quotation.companyId, quotation.customer.tier),
+    message: message?.trim() || null,
     requestedDeliveryDate: requestedDeliveryDate ? new Date(requestedDeliveryDate) : null,
     status: "PENDING",
-    expiresAt,
+    expiresAt: new Date(Date.now() + PROPOSAL_TTL_MS),
     respondedAt: null,
   };
 
-  if (existingPending) {
-    proposal = await prisma.negotiationProposal.update({
-      where: { id: existingPending.id },
-      data: proposalData,
-    });
-  } else {
-    proposal = await prisma.negotiationProposal.create({ data: proposalData });
-  }
-
-  // Update quotation to NEGOTIATING if not already (was a no-op ternary that
-  // always evaluated to "NEGOTIATING" either way — simplified, same behavior)
-  await prisma.quotation.update({
-    where: { id: quotationId },
-    data: {
-      status: "NEGOTIATING",
-      lastActivityAt: now,
-    },
+  const proposal = await prisma.$transaction(async (tx) => {
+    await claimQuotation(tx, quotationId, { status: "NEGOTIATING" });
+    const pending = await tx.negotiationProposal.findFirst({ where: { quotationId, status: "PENDING" } });
+    if (pending?.proposedByType === "CUSTOMER") {
+      return tx.negotiationProposal.update({ where: { id: pending.id }, data });
+    }
+    if (pending) {
+      await tx.negotiationProposal.update({
+        where: { id: pending.id },
+        data: { status: "COUNTERED", respondedAt: new Date() },
+      });
+    }
+    return tx.negotiationProposal.create({ data });
   });
 
-  // Set Redis TTL key for auto-expiry — keyspace notification fires expireProposal()
-  await redis.set(`proposal:expire:${proposal.id}`, "1", "EX", TTL_72H_SECONDS);
+  broadcast(quotationId, { event: "PROPOSAL_CREATED", proposalId: proposal.id, proposedByType: "CUSTOMER" });
 
-  broadcast(quotationId, {
-    event: "PROPOSAL_CREATED",
-    quotationId,
-    proposal,
-    proposedByType: "CUSTOMER",
-  });
-
-  return proposal;
+  const { snapshotLimits, ...visible } = proposal;
+  return visible;
 }
 
 // ─── Rep: respond to a pending proposal ───────────────────────────────────────
 
 /**
- * Rep accepts, rejects, or counters a pending NegotiationProposal.
+ * Rep accepts, rejects, or counters a customer's pending NegotiationProposal.
+ * Sales reps can only answer on their own quotations.
  */
-export async function respondToProposal(
-  repId,
-  companyId,
-  proposalId,
-  { action, proposedChanges, message }
-) {
+export async function respondToProposal({ userId, companyId, role }, proposalId, { action, proposedChanges, message }) {
+  const proposal = await prisma.negotiationProposal.findUnique({
+    where: { id: proposalId },
+    include: {
+      quotation: { include: { customer: { select: { tier: true } }, lines: { select: { id: true } } } },
+    },
+  });
+
+  if (
+    !proposal ||
+    proposal.quotation.companyId !== companyId ||
+    (role === "SALES_REP" && proposal.quotation.repId !== userId)
+  ) {
+    throw httpError(404, "Proposal not found");
+  }
+  if (proposal.proposedByType !== "CUSTOMER") {
+    throw httpError(409, "This counter-offer is waiting for the customer's answer");
+  }
+  if (proposal.status !== "PENDING") {
+    throw httpError(409, `Proposal is already ${proposal.status}`);
+  }
+
+  if (action === "REJECT") {
+    return rejectProposal({ proposal, actorId: userId, actorType: "REP", message });
+  }
+  if (action === "ACCEPT") {
+    return executeAcceptFlow(userId, "REP", proposal);
+  }
+
+  // COUNTER — a new row, so the customer's original request stays in the thread.
+  let lineId = proposal.lineId;
+  if (!lineId && proposedChanges?.quantity !== undefined) {
+    if (proposal.quotation.lines.length !== 1) throw httpError(400, "Choose which line the new quantity applies to");
+    lineId = proposal.quotation.lines[0].id;
+  }
+  const snapshotLimits = await fetchCurrentLimits(companyId, proposal.quotation.customer.tier);
+
+  const counter = await prisma.$transaction(async (tx) => {
+    await claimQuotation(tx, proposal.quotationId, { status: "NEGOTIATING" });
+    await claimProposal(tx, proposalId, "COUNTERED");
+    const created = await tx.negotiationProposal.create({
+      data: {
+        quotationId: proposal.quotationId,
+        lineId,
+        proposedByType: "REP",
+        proposedByUserId: userId,
+        proposedChanges,
+        snapshotLimits,
+        message: message?.trim() || null,
+        // The requested date stays on the table while the price is discussed.
+        requestedDeliveryDate: proposal.requestedDeliveryDate,
+        expiresAt: new Date(Date.now() + PROPOSAL_TTL_MS),
+      },
+    });
+    await tx.auditLog.create({
+      data: {
+        companyId,
+        userId,
+        entityType: "NegotiationProposal",
+        entityId: created.id,
+        action: "COUNTERED",
+        metadata: { quotationId: proposal.quotationId, inReplyTo: proposalId, proposedChanges, message },
+      },
+    });
+    return created;
+  });
+
+  broadcast(proposal.quotationId, { event: "PROPOSAL_COUNTERED", proposalId: counter.id, proposedByType: "REP" });
+  return counter;
+}
+
+async function rejectProposal({ proposal, actorId, actorType, message }) {
+  const { quotationId } = proposal;
+  await prisma.$transaction(async (tx) => {
+    await claimQuotation(tx, quotationId, { status: "NEGOTIATING" });
+    await claimProposal(tx, proposal.id, "REJECTED");
+    await tx.auditLog.create({
+      data: {
+        companyId: proposal.quotation.companyId,
+        userId: actorType === "REP" ? actorId : null,
+        entityType: "NegotiationProposal",
+        entityId: proposal.id,
+        action: "REJECTED",
+        metadata: { respondedBy: actorId, respondedByType: actorType, message, quotationId },
+      },
+    });
+  });
+  broadcast(quotationId, { event: "PROPOSAL_REJECTED", proposalId: proposal.id, rejectedByType: actorType, message });
+  return { proposalId: proposal.id, status: "REJECTED" };
+}
+
+// ─── Customer: answer a rep's counter-offer ───────────────────────────────────
+
+async function loadCounterForCustomer(customerId, proposalId) {
   const proposal = await prisma.negotiationProposal.findUnique({
     where: { id: proposalId },
     include: { quotation: { include: { customer: { select: { tier: true } } } } },
   });
-
-  if (!proposal || proposal.quotation.companyId !== companyId) {
-    throw httpError(404, "Proposal not found");
+  if (!proposal || proposal.quotation.customerId !== customerId) throw httpError(404, "Proposal not found");
+  if (proposal.status !== "PENDING") throw httpError(409, `Proposal is already ${proposal.status}`);
+  if (proposal.proposedByType !== "REP") {
+    throw httpError(409, "Only the receiving party can answer — this proposal was made by you");
   }
-  if (proposal.status !== "PENDING") {
-    throw httpError(409, `Proposal is already ${proposal.status}`);
-  }
-
-  const now = new Date();
-
-  if (action === "REJECT") {
-    await prisma.$transaction([
-      prisma.negotiationProposal.update({
-        where: { id: proposalId },
-        data: { status: "REJECTED", respondedAt: now },
-      }),
-      prisma.auditLog.create({
-        data: {
-          companyId,
-          userId: repId,
-          entityType: "NegotiationProposal",
-          entityId: proposalId,
-          action: "REJECTED",
-          metadata: { respondedBy: repId, respondedByType: "REP", message },
-        },
-      }),
-    ]);
-    await redis.del(`proposal:expire:${proposalId}`);
-    broadcast(proposal.quotationId, {
-      event: "PROPOSAL_REJECTED",
-      quotationId: proposal.quotationId,
-      proposalId,
-      rejectedBy: repId,
-    });
-    return { proposalId, status: "REJECTED" };
-  }
-
-  if (action === "COUNTER") {
-    const snapshotLimits = await fetchCurrentLimits(
-      companyId,
-      proposal.quotation.customer.tier
-    );
-    const expiresAt = new Date(Date.now() + TTL_72H_SECONDS * 1000);
-
-    const updated = await prisma.negotiationProposal.update({
-      where: { id: proposalId },
-      data: {
-        proposedByType: "REP",
-        proposedByUserId: repId,
-        proposedByCustomerId: null,
-        proposedChanges: proposedChanges ?? null,
-        snapshotLimits,
-        message: message ?? null,
-        status: "PENDING",
-        expiresAt,
-        respondedAt: null,
-      },
-    });
-
-    // Reset Redis TTL key for the new 72h window
-    await redis.set(`proposal:expire:${proposalId}`, "1", "EX", TTL_72H_SECONDS);
-
-    await prisma.quotation.update({
-      where: { id: proposal.quotationId },
-      data: { lastActivityAt: now },
-    });
-
-    broadcast(proposal.quotationId, {
-      event: "PROPOSAL_COUNTERED",
-      quotationId: proposal.quotationId,
-      proposal: updated,
-      proposedByType: "REP",
-    });
-
-    return updated;
-  }
-
-  // action === "ACCEPT"
-  return executeAcceptFlow(repId, "REP", companyId, proposal.quotationId, proposalId);
+  return proposal;
 }
 
-// ─── Customer: accept a rep-initiated counter ─────────────────────────────────
-
-/**
- * Customer accepts a rep's counter-proposal.
- */
-export async function customerAcceptProposal(customerId, companyId, proposalId) {
-  const proposal = await prisma.negotiationProposal.findUnique({
-    where: { id: proposalId },
-    include: { quotation: true },
-  });
-
-  if (!proposal || proposal.quotation.companyId !== companyId) {
-    throw httpError(404, "Proposal not found");
-  }
-  if (proposal.quotation.customerId !== customerId) {
-    throw httpError(403, "Access denied");
-  }
-  if (proposal.status !== "PENDING") {
-    throw httpError(409, `Proposal is already ${proposal.status}`);
-  }
-  if (proposal.proposedByType !== "REP") {
-    throw httpError(409, "Only the receiving party can accept — this proposal was made by you");
-  }
-
-  return executeAcceptFlow(customerId, "CUSTOMER", companyId, proposal.quotationId, proposalId);
+/** Customer accepts a rep's counter-proposal. */
+export async function customerAcceptProposal(customerId, proposalId) {
+  const proposal = await loadCounterForCustomer(customerId, proposalId);
+  return executeAcceptFlow(customerId, "CUSTOMER", proposal);
 }
 
-// ─── Customer: reject the rep's counter-offer outright ────────────────────────
-
 /**
- * Customer declines the rep's current counter-offer with no counter-discount
- * attached — just a plain reject, optionally carrying a message the rep will
- * see in the negotiation thread. Mirrors the REP-side REJECT branch of
- * respondToProposal below, but scoped to the customer (ownership-checked,
- * like customerAcceptProposal) rather than reusing that shared endpoint,
- * which has no customerId ownership check and would let any customer in the
- * company act on any other customer's proposal.
- *
- * Quotation stays NEGOTIATING (same as when a rep rejects a customer's
- * proposal) so the customer can still send a fresh counter afterwards if
- * they want to keep negotiating instead of walking away.
+ * Customer declines the rep's counter-offer, optionally with a message.
+ * The quotation stays NEGOTIATING so they can still send a new request.
  */
-export async function customerRejectProposal(customerId, companyId, proposalId, { message } = {}) {
-  const proposal = await prisma.negotiationProposal.findUnique({
-    where: { id: proposalId },
-    include: { quotation: true },
-  });
-
-  if (!proposal || proposal.quotation.companyId !== companyId) {
-    throw httpError(404, "Proposal not found");
-  }
-  if (proposal.quotation.customerId !== customerId) {
-    throw httpError(403, "Access denied");
-  }
-  if (proposal.status !== "PENDING") {
-    throw httpError(409, `Proposal is already ${proposal.status}`);
-  }
-  if (proposal.proposedByType !== "REP") {
-    throw httpError(409, "Only the receiving party can reject — this proposal was made by you");
-  }
-
-  const now = new Date();
-
-  await prisma.$transaction([
-    prisma.negotiationProposal.update({
-      where: { id: proposalId },
-      data: { status: "REJECTED", respondedAt: now },
-    }),
-    prisma.auditLog.create({
-      data: {
-        companyId,
-        entityType: "NegotiationProposal",
-        entityId: proposalId,
-        action: "REJECTED",
-        metadata: { respondedBy: customerId, respondedByType: "CUSTOMER", message, quotationId: proposal.quotationId },
-      },
-    }),
-  ]);
-
-  await redis.del(`proposal:expire:${proposalId}`);
-
-  broadcast(proposal.quotationId, {
-    event: "PROPOSAL_REJECTED",
-    quotationId: proposal.quotationId,
-    proposalId,
-    rejectedBy: customerId,
-    rejectedByType: "CUSTOMER",
-    message,
-  });
-
-  return { proposalId, status: "REJECTED" };
+export async function customerRejectProposal(customerId, proposalId, { message } = {}) {
+  const proposal = await loadCounterForCustomer(customerId, proposalId);
+  return rejectProposal({ proposal, actorId: customerId, actorType: "CUSTOMER", message });
 }
 
 // ─── Core: atomic accept-flow ─────────────────────────────────────────────────
 
 /**
- * Executes the full accept-flow inside a single Prisma transaction:
- * 1. Apply proposedChanges to QuotationLine (or order-level)
- * 2. Write AuditLog
- * 3. Recompute blendedRiskScore
- * 4. Route to approval or CONFIRMED
- * 5. Mark proposal ACCEPTED
- * 6. Broadcast updated state
- *
- * This is the highest-risk function — test the "exceeds limits → re-approval"
- * path explicitly, since a quotation can move backward from APPROVED to PENDING_APPROVAL.
+ * Accepts a pending proposal, all inside one transaction:
+ *  - applies the new terms and/or the requested delivery date
+ *  - if the terms changed: re-checks the discount limits, then either CONFIRMED or
+ *    back to PENDING_APPROVAL
+ *  - if nothing about the price or quantity changed (a message or a delivery date),
+ *    the quotation stays NEGOTIATING: agreeing to a question is not an order. The
+ *    customer still confirms it themselves.
  */
-export async function executeAcceptFlow(actorId, actorType, companyId, quotationId, proposalId) {
-  const [proposal, quotation] = await Promise.all([
-    prisma.negotiationProposal.findUnique({
-      where: { id: proposalId },
-      include: {
-        line: true,
-        quotation: { include: { customer: { select: { tier: true } } } },
-      },
-    }),
-    prisma.quotation.findUnique({ where: { id: quotationId } }),
-  ]);
-
-  if (!proposal || proposal.status !== "PENDING") {
-    throw httpError(409, "Proposal is no longer pending");
-  }
+async function executeAcceptFlow(actorId, actorType, proposal) {
+  const { quotationId } = proposal;
+  const { companyId } = proposal.quotation;
+  assertQuotationNegotiable(proposal.quotation);
 
   const changes = proposal.proposedChanges ?? {};
-  const now = new Date();
+  const termUpdate = {};
+  if (changes.discountPercent !== undefined) termUpdate.discountPercent = changes.discountPercent;
+  if (changes.quantity !== undefined && proposal.lineId) termUpdate.quantity = changes.quantity;
+  const termsChanged = Object.keys(termUpdate).length > 0;
 
-  // Capture old values for AuditLog before applying changes
-  const oldValues = {};
-  if (proposal.lineId && proposal.line) {
-    if (changes.discountPercent !== undefined) oldValues.discountPercent = Number(proposal.line.discountPercent);
-    if (changes.quantity !== undefined) oldValues.quantity = proposal.line.quantity;
-  } else if (!proposal.lineId && changes.discountPercent !== undefined) {
-    // Order-level proposal (lineId === null) — record the pre-change discount
-    // of every line so the audit trail shows what actually moved.
-    const linesBefore = await prisma.quotationLine.findMany({
-      where: { quotationId },
-      select: { discountPercent: true },
+  const result = await prisma.$transaction(async (tx) => {
+    await claimQuotation(tx, quotationId, { status: "NEGOTIATING" });
+    await claimProposal(tx, proposal.id, "ACCEPTED");
+
+    // lineId null = the change applies to the whole order. quotationId is always
+    // part of the filter so a proposal can never touch another quotation's lines.
+    const lineFilter = { quotationId, ...(proposal.lineId ? { id: proposal.lineId } : {}) };
+    const linesBefore = await tx.quotationLine.findMany({
+      where: lineFilter,
+      select: { id: true, discountPercent: true, quantity: true },
     });
-    oldValues.discountPercent = linesBefore.map((l) => Number(l.discountPercent));
-  }
-
-  // ── Atomic transaction ──────────────────────────────────────────────────────
-  await prisma.$transaction(async (tx) => {
-    // Step 1: Apply changes to QuotationLine
-    //
-    // Bug fix: a proposal with `lineId: null` is an ORDER-LEVEL proposal (see
-    // the NegotiationProposal.lineId comment in schema.prisma — "null =
-    // order-level proposal, e.g. change total order discount"). This block
-    // used to only run `if (proposal.lineId && ...)`, so accepting an
-    // order-level proposal (which is exactly what the customer portal's
-    // "Propose Changes" form sends — it has no per-line UI, only a single
-    // order-wide discount field) silently did nothing: the proposal flipped
-    // to ACCEPTED and the quotation to CONFIRMED, but every line's
-    // discountPercent — and therefore the total — was left untouched.
-    if (proposal.lineId && Object.keys(changes).length > 0) {
-      const lineUpdate = {};
-      if (changes.discountPercent !== undefined) lineUpdate.discountPercent = changes.discountPercent;
-      if (changes.quantity !== undefined) lineUpdate.quantity = changes.quantity;
-      await tx.quotationLine.update({ where: { id: proposal.lineId }, data: lineUpdate });
-
-      // Apply proration if line is tied to an ACTIVE subscription and quantity changed
-      if (
-        changes.quantity !== undefined &&
-        oldValues.quantity !== undefined &&
-        Number(changes.quantity) !== Number(oldValues.quantity)
-      ) {
-        const activeSub = await tx.subscription.findFirst({
-          where: { quotationLineId: proposal.lineId, status: "ACTIVE" },
-        });
-        if (activeSub) {
-          await applyProration(activeSub.id, oldValues.quantity, changes.quantity, now, tx);
-        }
-      }
-    } else if (!proposal.lineId && changes.discountPercent !== undefined) {
-      // Order-level: apply the negotiated discount to every line on this quotation.
-      await tx.quotationLine.updateMany({
-        where: { quotationId },
-        data: { discountPercent: changes.discountPercent },
-      });
+    if (termsChanged) {
+      const { count } = await tx.quotationLine.updateMany({ where: lineFilter, data: termUpdate });
+      if (count === 0) throw httpError(409, "The line this proposal refers to no longer exists");
     }
 
-    // Step 2: AuditLog — old value → new value, who proposed, who accepted
     await tx.auditLog.create({
       data: {
         companyId,
         userId: actorType === "REP" ? actorId : null,
         entityType: "NegotiationProposal",
-        entityId: proposalId,
+        entityId: proposal.id,
         action: "ACCEPTED",
         metadata: {
           acceptedBy: actorId,
           acceptedByType: actorType,
           proposedBy: proposal.proposedByUserId ?? proposal.proposedByCustomerId,
           proposedByType: proposal.proposedByType,
-          oldValues,
+          oldValues: termsChanged
+            ? linesBefore.map((l) => ({
+                lineId: l.id,
+                discountPercent: Number(l.discountPercent),
+                quantity: l.quantity,
+              }))
+            : [],
           newValues: changes,
+          requestedDeliveryDate: proposal.requestedDeliveryDate,
           quotationId,
           lineId: proposal.lineId,
         },
       },
     });
 
-    // Step 3 & 4: Recompute risk + route approval (must happen AFTER line update)
-    // Bug fix: `quotation` here is the plain findUnique() above with no
-    // `include`, so `quotation.customer` was always undefined and this
-    // silently fell back to BRONZE (the strictest tier) for every accepted
-    // proposal, regardless of the customer's real tier. `proposal.quotation`
-    // was fetched WITH `customer: { select: { tier: true } }` above — use that.
-    const newScore = await computeBlendedRiskScore(
-      companyId,
-      quotationId,
-      proposal.quotation.customer?.tier ?? "BRONZE",
-      tx
-    );
+    const update = proposal.requestedDeliveryDate
+      ? { promisedDeliveryDate: proposal.requestedDeliveryDate }
+      : {};
 
-    const approvalSteps = await resolveApprovalSteps(companyId, newScore);
+    if (termsChanged) {
+      const score = await computeBlendedRiskScore(companyId, quotationId, proposal.quotation.customer.tier, tx);
+      const steps = await resolveApprovalSteps(companyId, score, tx);
+      update.blendedRiskScore = score;
 
-    let newStatus;
-    if (approvalSteps.length === 0) {
-      // Within limits → CONFIRMED (or stays NEGOTIATING if no final accept yet)
-      newStatus = "CONFIRMED";
-      // Delete any stale PENDING approval steps from prior routing
-      await tx.approvalStep.deleteMany({
-        where: { quotationId, status: "PENDING" },
-      });
-    } else {
-      // Exceeds limits → back to PENDING_APPROVAL (even if was previously APPROVED)
-      newStatus = "PENDING_APPROVAL";
-      // Create new ApprovalStep rows per the matching chain
-      await tx.approvalStep.createMany({
-        data: approvalSteps.map((s) => ({
-          quotationId,
-          approverRole: s.approverRole,
-          stepOrder: s.stepOrder,
-          status: "PENDING",
-        })),
-      });
-      await tx.auditLog.create({
-        data: {
-          companyId,
-          entityType: "Quotation",
-          entityId: quotationId,
-          action: "RE_APPROVAL_TRIGGERED",
-          metadata: {
-            reason: "Negotiated terms exceed discount limits",
-            newBlendedRiskScore: newScore,
-            stepsCreated: approvalSteps,
+      await tx.approvalStep.deleteMany({ where: { quotationId, status: "PENDING" } });
+      if (steps.length === 0) {
+        update.status = "CONFIRMED";
+        update.processingPending = true;
+        await tx.auditLog.create({
+          data: {
+            companyId,
+            userId: actorType === "REP" ? actorId : null,
+            entityType: "Quotation",
+            entityId: quotationId,
+            action: "CONFIRMED",
+            metadata: { confirmedBy: actorId, confirmedByType: actorType, viaProposal: proposal.id },
           },
-        },
-      });
+        });
+      } else {
+        update.status = "PENDING_APPROVAL";
+        await tx.approvalStep.createMany({ data: steps.map((s) => ({ quotationId, ...s })) });
+        await tx.auditLog.create({
+          data: {
+            companyId,
+            entityType: "Quotation",
+            entityId: quotationId,
+            action: "RE_APPROVAL_TRIGGERED",
+            metadata: {
+              reason: "Negotiated terms exceed discount limits",
+              newBlendedRiskScore: score,
+              stepsCreated: steps,
+            },
+          },
+        });
+      }
     }
 
-    // Step 5: Update quotation status + blendedRiskScore
-    await tx.quotation.update({
+    return tx.quotation.update({
       where: { id: quotationId },
-      data: {
-        status: newStatus,
-        blendedRiskScore: newScore,
-        lastActivityAt: now,
-      },
+      data: update,
+      select: { status: true, blendedRiskScore: true },
     });
-
-    // Step 6: Mark proposal ACCEPTED
-    await tx.negotiationProposal.update({
-      where: { id: proposalId },
-      data: { status: "ACCEPTED", respondedAt: now },
-    });
-  });
-
-  // Remove Redis TTL key — proposal is no longer pending
-  await redis.del(`proposal:expire:${proposalId}`);
-
-  // Re-fetch updated quotation for broadcast payload
-  const updatedQuotation = await prisma.quotation.findUnique({
-    where: { id: quotationId },
-    select: { status: true, blendedRiskScore: true },
   });
 
   broadcast(quotationId, {
     event: "PROPOSAL_ACCEPTED",
-    quotationId,
-    proposalId,
-    newStatus: updatedQuotation.status,
-    blendedRiskScore: updatedQuotation.blendedRiskScore,
-    acceptedBy: actorId,
+    proposalId: proposal.id,
+    newStatus: result.status,
     acceptedByType: actorType,
   });
-
-  // If the quotation landed on CONFIRMED, fire fulfillment + billing
-  if (updatedQuotation.status === "CONFIRMED") {
-    triggerFulfillment(companyId, quotationId).catch((e) =>
-      console.error(`[fulfillment] quotation ${quotationId}:`, e.message)
-    );
-    triggerBilling(companyId, quotationId).catch((e) =>
-      console.error(`[billing] quotation ${quotationId}:`, e.message)
-    );
-  }
+  if (result.status === "CONFIRMED") processConfirmedOrder(quotationId);
 
   return {
     quotationId,
-    proposalId,
-    newStatus: updatedQuotation.status,
-    blendedRiskScore: updatedQuotation.blendedRiskScore,
+    proposalId: proposal.id,
+    newStatus: result.status,
+    ...(actorType === "REP" ? { blendedRiskScore: result.blendedRiskScore } : {}),
   };
 }
 
 // ─── Portal: orders & fulfillment tracking ────────────────────────────────────
 
-export async function getCustomerOrders(customerId, companyId) {
+export async function getCustomerOrders(customerId) {
   const splits = await prisma.fulfillmentSplit.findMany({
     where: {
       quotationLine: {
         quotation: {
           customerId,
-          companyId,
         },
       },
     },
@@ -812,13 +677,12 @@ export async function getCustomerOrders(customerId, companyId) {
 
 // ─── Portal: billing & subscriptions ──────────────────────────────────────────
 
-export async function getCustomerBilling(customerId, companyId) {
+export async function getCustomerBilling(customerId) {
   const subscriptions = await prisma.subscription.findMany({
     where: {
       quotationLine: {
         quotation: {
           customerId,
-          companyId,
         },
       },
     },
@@ -847,7 +711,6 @@ export async function getCustomerBilling(customerId, companyId) {
     const isOneTime = sub.plan.name === "__ONE_TIME_STUB__" || sub.quotationLine.lineType === "ONE_TIME";
 
     for (const ev of sub.billingEvents) {
-      const isPaid = ev.payments.length > 0;
       const invoiceData = {
         id: ev.id,
         subscriptionId: sub.id,
@@ -856,15 +719,11 @@ export async function getCustomerBilling(customerId, companyId) {
         type: ev.type,
         amount: Number(ev.amount),
         dueDate: ev.dueDate,
-        status: isPaid ? "PAID" : new Date(ev.dueDate) < new Date() ? "OVERDUE" : "PENDING",
-        paidAt: isPaid ? ev.payments[0].paidAt : null,
+        status: billingEventStatus(ev),
+        paidAt: ev.payments[0]?.paidAt ?? ev.paidAt,
       };
 
-      if (isOneTime) {
-        oneTimeInvoices.push(invoiceData);
-      } else {
-        // Also keep track inside recurring sub
-      }
+      if (isOneTime) oneTimeInvoices.push(invoiceData);
     }
 
     if (!isOneTime) {
@@ -877,18 +736,17 @@ export async function getCustomerBilling(customerId, companyId) {
         status: sub.status,
         currentPeriodEnd: sub.currentPeriodEnd,
         nextBillingDate: sub.nextBillingDate,
-        amount: computeLineTotal({
-          quantity: sub.quotationLine.quantity,
-          unitPrice: sub.quotationLine.unitPrice,
-          discountPercent: sub.quotationLine.discountPercent,
-          taxRate: sub.quotationLine.product.taxRate,
-        }),
+        endsAt: sub.endsAt,
+        amount: computeCycleTotal(
+          { ...sub.quotationLine, taxRate: sub.quotationLine.product.taxRate },
+          sub.plan.billingCycle
+        ),
         events: sub.billingEvents.map((ev) => ({
           id: ev.id,
           type: ev.type,
           amount: Number(ev.amount),
           dueDate: ev.dueDate,
-          status: ev.payments.length > 0 ? "PAID" : new Date(ev.dueDate) < new Date() ? "OVERDUE" : "PENDING",
+          status: billingEventStatus(ev),
         })),
       });
     }

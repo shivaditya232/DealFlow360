@@ -9,14 +9,14 @@ import Input from '../../components/ui/Input';
 import quotationService from '../../services/quotation.service';
 import portalService from '../../services/portal.service';
 import useQuotationSocket from '../../hooks/useQuotationSocket';
+import NegotiationMessage from '../../components/NegotiationMessage';
+import { statusLabel, statusVariant } from '../../utils/quotation';
 
-const STATUS_VARIANT = {
-  DRAFT: 'neutral',
-  PENDING_APPROVAL: 'warning',
-  APPROVED: 'success',
-  NEGOTIATING: 'violet',
-  CONFIRMED: 'primary',
-  REJECTED: 'danger',
+// What accepting did, by the status the quotation ended up in.
+const ACCEPT_NOTICE = {
+  CONFIRMED: 'Accepted — the order is confirmed.',
+  PENDING_APPROVAL: 'Accepted — the new terms need internal approval before the order is confirmed.',
+  NEGOTIATING: 'Noted — nothing on the quotation changed. The customer can now confirm it or keep negotiating.',
 };
 
 /**
@@ -33,6 +33,8 @@ export default function NegotiationChatPage() {
   const { id } = useParams();
   const [quotation, setQuotation] = useState(null);
   const [error, setError] = useState(null);
+  const [notice, setNotice] = useState(null);
+  const [responding, setResponding] = useState(false);
   const [counterOpenFor, setCounterOpenFor] = useState(null);
   const [counterDiscount, setCounterDiscount] = useState('');
   const [counterMessage, setCounterMessage] = useState('');
@@ -44,18 +46,25 @@ export default function NegotiationChatPage() {
   }, [id]);
 
   useEffect(load, [load]);
-  useQuotationSocket(id, () => load());
+  useQuotationSocket(id, load);
 
   useEffect(() => {
     threadEndRef.current?.scrollIntoView({ block: 'end' });
   }, [quotation?.negotiationThread?.length]);
 
-  const handleProposalAction = async (proposalId, action, extra) => {
+  const handleProposalAction = async (proposalId, action) => {
+    setResponding(true);
+    setError(null);
+    setNotice(null);
     try {
-      await portalService.respondToProposal(proposalId, action, extra);
+      const result = await portalService.respondToProposal(proposalId, action);
+      setNotice(action === 'ACCEPT' ? ACCEPT_NOTICE[result.newStatus] ?? 'Accepted.' : 'Declined — the customer can send another request or accept the quotation as it is.');
       load();
-    } catch {
-      setError('Could not respond to that message.');
+    } catch (err) {
+      setError(err.friendlyMessage || 'Could not respond to that message.');
+      load();
+    } finally {
+      setResponding(false);
     }
   };
 
@@ -67,6 +76,7 @@ export default function NegotiationChatPage() {
     }
     setCounterSubmitting(true);
     setError(null);
+    setNotice(null);
     try {
       await portalService.respondToProposal(proposalId, 'COUNTER', {
         proposedChanges: { discountPercent: discount },
@@ -98,11 +108,12 @@ export default function NegotiationChatPage() {
           </span>
         }
         subtitle={quotation ? `Quotation ${quotation.id.slice(0, 8)} · Negotiation` : undefined}
-        actions={quotation && <Badge variant={STATUS_VARIANT[quotation.status] || 'neutral'} dot>{quotation.status.replace('_', ' ')}</Badge>}
+        actions={quotation && <Badge variant={statusVariant(quotation.status)} dot>{statusLabel(quotation.status)}</Badge>}
       />
 
-      <div className="df-page" style={{ display: 'flex', flexDirection: 'column', height: 'calc(100vh - var(--topbar-height) - 48px)', maxWidth: 720, margin: '0 auto' }}>
-        {error && <div className="df-error-text df-mt-8" style={{ marginBottom: 12 }}>{error}</div>}
+      <div className="df-page df-chat-page">
+        {error && <div className="df-error-text df-mt-8" role="alert" style={{ marginBottom: 12 }}>{error}</div>}
+        {notice && <div className="df-status-banner df-status-banner-success" role="status" style={{ marginBottom: 12 }}><span>{notice}</span></div>}
 
         {!quotation ? (
           <Card><Skeleton height={220} /></Card>
@@ -116,17 +127,7 @@ export default function NegotiationChatPage() {
                 </div>
               ) : (
                 thread.map((m) => (
-                  <div key={m.id}>
-                    <div className={`df-msg ${m.from === 'CUSTOMER' ? 'customer' : 'rep'}`}>
-                      {m.message && <div>{m.message}</div>}
-                      {m.proposedChanges && Object.keys(m.proposedChanges).length > 0 && (
-                        <div style={{ fontSize: 11.5, marginTop: 4, opacity: 0.9 }}>
-                          Proposed: {Object.entries(m.proposedChanges).map(([k, v]) => `${k}: ${v}`).join(', ')}
-                        </div>
-                      )}
-                      <div className="df-msg-meta">{m.fromName} · {new Date(m.createdAt).toLocaleString()}</div>
-                    </div>
-                  </div>
+                  <NegotiationMessage key={m.id} message={m} lines={quotation.lines} />
                 ))
               )}
               <div ref={threadEndRef} />
@@ -141,12 +142,13 @@ export default function NegotiationChatPage() {
               ) : (
                 <>
                   <div className="df-row-gap-8">
-                    <button type="button" className="df-btn df-btn-primary df-btn-sm" onClick={() => handleProposalAction(pendingFromCustomer.id, 'ACCEPT')}>
+                    <button type="button" className="df-btn df-btn-primary df-btn-sm" disabled={responding || counterSubmitting} onClick={() => handleProposalAction(pendingFromCustomer.id, 'ACCEPT')}>
                       <Check size={13} /> Accept
                     </button>
                     <button
                       type="button"
                       className="df-btn df-btn-outline df-btn-sm"
+                      disabled={responding || counterSubmitting}
                       onClick={() => {
                         setCounterOpenFor((cur) => (cur === pendingFromCustomer.id ? null : pendingFromCustomer.id));
                         setCounterDiscount('');
@@ -155,7 +157,7 @@ export default function NegotiationChatPage() {
                     >
                       <MessageSquare size={13} /> {counterOpenFor === pendingFromCustomer.id ? 'Cancel' : 'Counter'}
                     </button>
-                    <button type="button" className="df-btn df-btn-outline df-btn-sm" onClick={() => handleProposalAction(pendingFromCustomer.id, 'REJECT')}>
+                    <button type="button" className="df-btn df-btn-outline df-btn-sm" disabled={responding || counterSubmitting} onClick={() => handleProposalAction(pendingFromCustomer.id, 'REJECT')}>
                       <XIcon size={13} /> Reject
                     </button>
                   </div>

@@ -50,13 +50,13 @@ export default function AdminConfig() {
     try {
       const data = await configService.getDiscountLimits();
       setConfig(data);
-      if (data?.warehouses?.length > 0 && !stockForm.warehouseId) {
-        setStockForm((prev) => ({
-          ...prev,
-          warehouseId: data.warehouses[0].id,
-          productId: data.products?.[0]?.id || '',
-        }));
-      }
+      // Keep the current choice unless it was deleted in the meantime.
+      const keepOrFirst = (id, rows) => (rows.some((r) => r.id === id) ? id : rows[0]?.id ?? '');
+      setStockForm((prev) => ({
+        ...prev,
+        warehouseId: keepOrFirst(prev.warehouseId, data?.warehouses ?? []),
+        productId: keepOrFirst(prev.productId, (data?.products ?? []).filter((p) => p.isPhysical)),
+      }));
     } catch (err) {
       setError(err.response?.data?.error || err.friendlyMessage || 'Failed to load system configuration.');
     } finally {
@@ -146,7 +146,7 @@ export default function AdminConfig() {
         )}
 
         {/* Tab Navigation */}
-        <div style={{ display: 'flex', gap: 10, marginBottom: 20, borderBottom: '1px solid var(--border-subtle)', paddingBottom: 10 }}>
+        <div style={{ display: 'flex', gap: 10, marginBottom: 20, overflowX: 'auto', whiteSpace: 'nowrap', borderBottom: '1px solid var(--border-subtle)', paddingBottom: 10 }}>
           {tabs.map(({ id, label, icon: Icon }) => {
             const isActive = activeTab === id;
             return (
@@ -224,7 +224,7 @@ export default function AdminConfig() {
                         onChange={(e) => setStockForm((prev) => ({ ...prev, productId: e.target.value }))}
                         required
                       >
-                        {config?.products?.map((p) => (
+                        {config?.products?.filter((p) => p.isPhysical).map((p) => (
                           <option key={p.id} value={p.id}>
                             {p.name} ({p.category}) — Base Price: ${Number(p.basePrice).toLocaleString()}
                           </option>
@@ -331,7 +331,7 @@ export default function AdminConfig() {
                             </tr>
                           ) : (
                             w.stockLevels?.map((sl) => {
-                              const isLow = sl.quantityAvailable <= (sl.replenishmentThreshold || 10);
+                              const isLow = sl.quantityAvailable <= (sl.replenishmentThreshold ?? 10);
                               return (
                                 <tr key={sl.id}>
                                   <td style={{ fontWeight: 600 }}>{sl.product?.name}</td>
@@ -376,7 +376,7 @@ export default function AdminConfig() {
                       <tr>
                         <th>Product Name</th>
                         <th>Category</th>
-                        <th>SKU</th>
+                        <th>Type</th>
                         <th>Base Price</th>
                         <th>Variants</th>
                       </tr>
@@ -388,7 +388,7 @@ export default function AdminConfig() {
                           <td>
                             <Badge variant="neutral">{p.category}</Badge>
                           </td>
-                          <td style={{ fontFamily: 'monospace', fontSize: 12 }}>{p.sku || '—'}</td>
+                          <td className="df-text-muted">{p.isPhysical ? 'Physical' : 'Service'}</td>
                           <td style={{ fontWeight: 700 }}>
                             ${Number(p.basePrice).toLocaleString(undefined, { minimumFractionDigits: 2 })}
                           </td>
@@ -478,23 +478,23 @@ export default function AdminConfig() {
                     <table className="df-table">
                       <thead>
                         <tr>
-                          <th>Priority</th>
-                          <th>Approver Role</th>
-                          <th>Min Risk Score</th>
-                          <th>Max Risk Score</th>
+                          <th>Risk Score</th>
+                          <th>Needs Approval From</th>
                         </tr>
                       </thead>
                       <tbody>
                         {config?.approvalChainRules?.map((rule) => (
                           <tr key={rule.id}>
-                            <td style={{ fontWeight: 700 }}>#{rule.priority}</td>
-                            <td>
-                              <Badge variant={rule.approverRole === 'FINANCE' ? 'warning' : 'primary'}>
-                                {rule.approverRole}
-                              </Badge>
+                            <td style={{ fontWeight: 700 }}>
+                              {Number(rule.minDiscountPercent)} – {Number(rule.maxDiscountPercent)}
                             </td>
-                            <td>{Number(rule.minBlendedRiskScore)}</td>
-                            <td>{rule.maxBlendedRiskScore != null ? Number(rule.maxBlendedRiskScore) : '∞'}</td>
+                            <td>
+                              <span className="df-row-gap-8">
+                                {rule.requiresManager && <Badge variant="primary">Manager</Badge>}
+                                {rule.requiresFinance && <Badge variant="warning">Finance</Badge>}
+                                {!rule.requiresManager && !rule.requiresFinance && <span className="df-text-muted">Nobody</span>}
+                              </span>
+                            </td>
                           </tr>
                         ))}
                       </tbody>
